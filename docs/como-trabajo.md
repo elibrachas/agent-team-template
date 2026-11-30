@@ -54,6 +54,27 @@ La base de conocimiento de este repo (`project.json`, `data-model.md`, los overr
 ### Decidir es el cuello de botella
 Cuando los agentes ya generan y priorizan bien, lo que se acumula son las decisiones pendientes: el mismo pedido repetido semana tras semana en el `[Plan]`. El Project Lead existe para eso: no genera más ideas, arma cada decisión para que se conteste con un sí o una letra, hace solo lo de bajo riesgo que se deshace con un clic y sigue lo aprobado hasta que está en producción.
 
+### Proponer lo mismo todos los días también es ruido
+El lead que cada mañana vuelve a mostrar los tres pedidos que nadie eligió entrena al owner a no leerlo. Las reglas que quedaron: lo que solo puede hacer el owner se le recuerda **una vez por semana**; un pedido no elegido vuelve solo con un dato nuevo; cada hoja trae algo que nunca estuvo en una, y **una apuesta por producto** con su meta y su número, para que el plan no sea solo mantenimiento.
+
+### Ventas antes que tasas
+Una caída del porcentaje de clic o de checkout parece urgente y muchas veces es un cambio en quién llega (una campaña, un lanzamiento, tráfico automático). Antes de volver algo urgente se miran las compras por semana: si se sostienen, no lo es.
+
+### Datos reales, no estimados
+En un reporte de costos o de negocio, cada número se lee ese día de su fuente y dice qué es: facturado, medido, fijo o tasa. Lo que no se puede leer se **nombra** y no se cuenta como cero, y dos monedas no se suman. Trampas que aparecieron: un monitor de IA que filtra solo producción no ve los scripts corridos a mano (se pagan igual); una compra que se borra con la cuenta del usuario; una base que guarda el último costo de cada registro y no uno por llamada; y un plan con uso incluido, que nunca cuesta menos que su cuota.
+
+### Un reporte diario sobre un log crudo necesita un resumidor
+Para vigilar un proceso que corre en el server (una cola, un worker), el agente no abre el log: lo lee un script determinístico, con tests, que devuelve conteos por código y por host. El agente interpreta el resumen. Es más barato, no mete datos de terceros en el contexto y dos corridas sobre el mismo log dan lo mismo.
+
+### Un pedido a la vez por agente e issue
+El listener corre cada comentario en su propio proceso. Sin un turno, un «Cody: frena» arranca **en paralelo** con la corrida que quería frenar: contesta «frenado» y la otra pushea igual. La solución tiene tres partes: un candado por agente e issue (un archivo abierto en exclusiva, que Windows suelta solo si el proceso muere), una fila en el orden en que se escribieron los comentarios, y que cada corrida resuelva **su** comentario al arrancar, no «el último del hilo». Además Cody relee el hilo antes de cada push, y un pedido que se queda sin turno lo avisa en el issue.
+
+### Lo que un agente escribe tiene que llegar a Git sin pasar por tu copia
+Los mockups que quedan en el disco del server no los ve nadie más. Pero commitear la copia viva arrastra lo que otro dejó a medias. Por eso el output de diseño viaja por un worktree desechable que solo copia esos paths y abre un PR.
+
+### Mergear no siempre es publicar
+Cuando un producto pasa a un servidor propio, «mergeado» deja de querer decir «en producción», no hay preview y los logs del hosting anterior siguen respondiendo, vacíos. Lo más peligroso es lo que **no falla**: un log sin errores porque ya no recibe tráfico, una base congelada que contesta siempre lo mismo. Detalle en [`deploy-sin-previews.md`](deploy-sin-previews.md).
+
 ### La firma anti-loop no es decorativa
 Los agentes comentan en Linear con la API key de una persona. Sin una marca, el listener vería su propio comentario como un pedido nuevo y el agente se respondería a sí mismo. Por eso cada respuesta arranca **exactamente** con `🤖 <Nombre> <Emoji>:` y el listener ignora todo lo que empiece con `🤖`. "Exactamente" importa: un `**` de markdown o un paréntesis alcanzan para romperlo.
 
@@ -84,6 +105,8 @@ Por defecto, un modelo equilibrado. Los agentes de alto impacto (propuestas de p
 - Cuando un proveedor no tiene tokens de solo lectura (Vercel, Google Ads), el solo-lectura se arma del lado propio: un MCP que solo hace GET a paths fijos con un pin de proyectos, un rol de solo lectura en la cuenta, y un nombre de variable que el CLI del proveedor no tome solo del entorno.
 - Los logs de runtime del hosting suelen guardarse ~24 h: un review semanal solo ve el último día. Si importa, el review es diario o lo dice en el reporte.
 - Una función que el hosting mata por tiempo (timeout) no llega a correr su `catch`: no deja rastro en la base. Esa falla solo se ve en los logs.
+- **Windows corta la línea de comando en 32.767 caracteres.** El system prompt viaja como argumento: si el core más los overrides de un proyecto lo pasan, `claude` no arranca y ese agente queda mudo solo ahí. Mídelo con `-DryRun` cuando un override crece, y antes de culpar al webhook.
+- Un mail `<número>+<usuario>@users.noreply.github.com` pertenece a la cuenta de **ese número**: un agente que lo escribe a mano, con un número inventado, le regala sus commits a un desconocido. La identidad la fija el wrapper en un único lugar (`Set-AgentGitIdentity`) y el prompt prohíbe tocarla.
 - Un commit de un agente puede salir con otra identidad (autor o email de otra cuenta) aunque el listener fije `GIT_AUTHOR_*` / `GIT_COMMITTER_*`: basta una subshell que no herede el entorno y git cae al `user.email` local del repo. Algunos hostings autorizan el deploy del preview por el email del autor y lo bloquean. Por eso Cody, antes del push, compara autor y committer de sus commits contra las variables fijadas y, si no coinciden, rehace el commit con `--amend --reset-author` (mismo árbol).
 - Los workflows de n8n versionados pueden divergir de los que están vivos. Antes de reimportar uno, exporta el vivo y compara.
 - Nunca clones el repo dentro de una carpeta sincronizada (OneDrive, Dropbox, iCloud): corrompen `.git/`.

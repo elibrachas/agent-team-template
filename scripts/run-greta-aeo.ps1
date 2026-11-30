@@ -93,7 +93,9 @@ New-Item -ItemType Directory -Force -Path "queue/pending-review" | Out-Null
 # SKILL lo acota a esos dos archivos). Glob/Grep: para la
 # auditoría de readiness del repo del producto. WebSearch: el probing de citación (proxy declarado).
 # aeo.mcp.json: loadout mínimo (supabase + linear + ga4); SIN gsc/cwv (eso es SEO).
-$allowed = "Read,Glob,Grep,Write,WebSearch,mcp__supabase__*,mcp__linear__*,mcp__ga4__*,mcp__mysql__*"
+# WebFetch solo a los dominios vivos que declara el proyecto (project.json → liveDomains): para mirar
+# lo publicado cuando el repo o la base no alcanzan (p. ej. mergear no despliega). Sin declarar, nada.
+$allowed = "Read,Glob,Grep,Write,WebSearch,mcp__supabase__*,mcp__linear__*,mcp__ga4__*,mcp__mysql__*" + (Get-ProjectLiveFetchTools -Project $projectObj)
 
 # Skill + memorias: primero projects\<slug>\skills\, fallback al plugin compartido (team-growth).
 $skillPath = "projects/$($projectObj.slug)/skills/aeo-weekly-review/SKILL.md"

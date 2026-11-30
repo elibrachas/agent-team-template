@@ -1,0 +1,8 @@
+{
+  "_comment_": "Solo para check.mjs selftest. El 'tercero' del test es otro puerto de 127.0.0.1, y Chromium (Local Network Access) bloquea que una página servida por route.fulfill pida a una IP local. Con terceros reales (públicos) no pasa; en producción esta config no se usa.",
+  "browser": {
+    "launchOptions": {
+      "args": ["--disable-features=LocalNetworkAccessChecks"]
+    }
+  }
+}

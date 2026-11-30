@@ -4,6 +4,11 @@
 > **Qualy** (log-review, QA de previews), **Cody** (¿buildeó mi preview?, ¿qué error tira prod?) y
 > **Numa / Greta / Pico** (¿hubo un deploy o un pico de 5xx que explique este número?) por
 > `mcp__vercel__*`. Código: `scripts/mcp-vercel/`.
+>
+> **Abrir** un preview protegido en el browser es otra cosa: no usa este token sino un secreto de
+> bypass por proyecto ([`vercel-preview-bypass.md`](vercel-preview-bypass.md)). Y si el producto **no
+> corre en Vercel**, estos logs no son de producción aunque el MCP responda: ver
+> [`deploy-sin-previews.md`](deploy-sin-previews.md).
 
 ## Por qué un MCP y no `curl` con el token
 
@@ -43,6 +48,7 @@ MCP. Si ese riesgo residual molesta, la salida es un token acotado por proyecto 
 | `vercel_build_logs` | Estado de UN deployment (error, alias, **crons registrados**) + últimas líneas del build. `onlyErrors` |
 | `vercel_logs_summary` | Errores de runtime agrupados por status + ruta + mensaje (5xx y logs de nivel error; opcional 4xx y warnings) |
 | `vercel_request_logs` | Filas de runtime con filtros (`level`, `statusCode`, `search`, `deploymentId`, `requestId`). Paginado con `nextUntil` |
+| `vercel_billing` | Facturación de TODO el team por día y por servicio, sin proyectos. Solo existe con `VERCEL_BILLING=1` (ver abajo) |
 
 El `deployment.crons` que devuelve `vercel_build_logs` del último deploy de producción es la lista
 REAL de crons registrados (path + schedule): si no coincide con lo que dice el `data-model.md` del
@@ -87,6 +93,25 @@ Dos rarezas del endpoint que el MCP ya maneja: ignora el parámetro `page` (se p
 silencio). No es una API pública documentada: si un día cambia, las dos tools de logs empiezan a
 fallar con el status que devuelva Vercel y el agente lo declara; deploys y build logs usan la REST
 API documentada.
+
+## Facturación (`vercel_billing`)
+
+Lee `GET /v1/billing/charges` (formato FOCUS, JSONL) y devuelve totales por día y por servicio. De cada
+registro usa solo fecha, costo, moneda, categoría, servicio y cantidad: los tags (que traen el
+proyecto), la región y el SKU no salen.
+
+- **El pin de proyectos no la acota**: la facturación es de todo el team. Por eso está apagada por
+  defecto y solo la prenden `servers.mcp.json` y `spend.mcp.json` (`VERCEL_BILLING=1`), las configs de
+  las dos skills de costos. Sin esa variable, la tool ni se lista.
+- **`effectiveUsd`, no `billedUsd`**: el primero trae la suscripción prorrateada todos los días.
+- **Un día de facturación corta a medianoche de Pacífico.** Un día con `open: true` no terminó: no
+  sirve para proyectar.
+- **Mira siempre `complete`.** Pide un día por consulta; si es `false`, los totales son un **piso** y
+  `coverage` dice qué días faltan. Si no respondió ninguno, la tool da error: un cero se leería como
+  «no gastamos nada». Hasta 31 días por llamada.
+- **Otra moneda no se suma** a los dólares: va aparte.
+
+La usan `servers-weekly-review` (semanal) y `spend-monthly-report` (mensual) de Numa.
 
 ## Configuración
 

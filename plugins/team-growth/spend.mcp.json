@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json.schemastore.org/mcp.json",
+  "_comment_": "MCP de la skill spend-monthly-report de Numa: servers.mcp.json más Stripe y Google Ads. Separado a propósito: la revisión semanal de servidores no necesita las pasarelas. Lo elige la skill con mcp_variant: spend.",
+  "mcpServers": {
+    "supabase": {
+      "_comment_": "La base de Acme, read-only. Con varios productos, agrega aquí un server por base (p. ej. supabase-beta, con su --project-ref) y su tool execute_sql en extra_allowed_tools de la skill: solo para las consultas que la skill dice.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@supabase/mcp-server-supabase@latest",
+        "--read-only",
+        "--project-ref=${SUPABASE_PROJECT_REF}"
+      ],
+      "env": {
+        "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"
+      }
+    },
+    "linear": {
+      "_comment_": "MCP remoto oficial de Linear (escribe issues en el team del proyecto, labels agent-proposal/agent-report). Usa la API key como Bearer — sin browser, sirve headless. Verifica la sintaxis de MCP remoto (type http + headers + interpolación de ${VAR}) para tu versión de CLI.",
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${LINEAR_API_KEY}"
+      }
+    },
+    "vercel": {
+      "_comment_": "Vercel READ-ONLY (scripts/mcp-vercel). VERCEL_BILLING=1 habilita vercel_billing: totales de todo el team por día y por servicio, sin proyectos. El pin de proyectos NO acota la facturación, por eso solo la prenden las dos corridas de costos.",
+      "command": "node",
+      "args": [
+        "scripts/mcp-vercel/index.mjs"
+      ],
+      "env": {
+        "VERCEL_API_TOKEN": "${VERCEL_API_TOKEN:-}",
+        "VERCEL_TEAM_ID": "${VERCEL_TEAM_ID:-}",
+        "VERCEL_PROJECTS": "${VERCEL_PROJECTS:-}",
+        "VERCEL_PROJECT_ID": "${VERCEL_PROJECT_ID:-}",
+        "VERCEL_BILLING": "1"
+      }
+    },
+    "stripe": {
+      "_comment_": "MCP remoto oficial de Stripe (https://mcp.stripe.com), auth con una restricted API key (rk_) como Bearer — mismo patrón que Linear, sirve headless. Read-only para diagnóstico de pagos: list_payment_intents, list_disputes, list_subscriptions, list_invoices, retrieve_balance, search_stripe_resources / fetch_stripe_resources. La seguridad la da la restricted key read-only (STRIPE_RESTRICTED_KEY). NUNCA PII al output (emails/nombres/últimos 4) — solo agregados.",
+      "type": "http",
+      "url": "https://mcp.stripe.com",
+      "headers": {
+        "Authorization": "Bearer ${STRIPE_RESTRICTED_KEY}"
+      }
+    },
+    "google-ads": {
+      "_comment_": "MCP OFICIAL de Google Ads (github.com/googleads/google-ads-mcp, PyPI google-ads-mcp), instalado como tool de Python aislada: pipx, o `uv tool` en un server sin Python (uv trae el suyo). El ejecutable 'google-ads-mcp' tiene que estar en el PATH; si no, pon la ruta absoluta. SOLO LECTURA: 3 tools, todas readOnlyHint — search_search (GAQL, siempre SELECT), metadata_get_resource_metadata y customers_list_accessible_customers; no hay tool que cree, pause ni cambie campañas. Google Ads no tiene scope OAuth read-only, así que el solo-lectura de verdad lo pone el rol: la service account de GA4 (misma key, GA4_SERVICE_ACCOUNT_JSON_PATH) se agrega a la cuenta de Google Ads con rol «Solo lectura». El acceso a la API lo da el proyecto de GCP de esa service account (Google Ads API habilitada); revisa los requisitos vigentes en docs/google-ads-readonly-source.md. NO setees GOOGLE_ADS_MCP_OAUTH_CLIENT_ID/SECRET: pasan el server a HTTP. GOOGLE_ADS_LOGIN_CUSTOMER_ID solo si accedes vía una cuenta administradora (MCC). Tools mcp__google-ads__* solo para Numa y Greta.",
+      "command": "google-ads-mcp",
+      "env": {
+        "GOOGLE_APPLICATION_CREDENTIALS": "${GA4_SERVICE_ACCOUNT_JSON_PATH}",
+        "GOOGLE_ADS_LOGIN_CUSTOMER_ID": "${GOOGLE_ADS_LOGIN_CUSTOMER_ID:-}"
+      }
+    }
+  }
+}

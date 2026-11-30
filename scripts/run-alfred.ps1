@@ -87,12 +87,6 @@ if ($env:GH_TOKEN) {
   $env:GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader"
   $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $ghBasic"
 }
-# Identidad de commits de Alfred (repo de agentes; el email no afecta el deploy aquí, pero mantenemos
-# atribución consistente con el resto de los agentes que escriben).
-$env:GIT_AUTHOR_NAME     = "Alfred (agent team)"
-$env:GIT_AUTHOR_EMAIL    = 'owner@example.com'   # TODO(acme): el email de tu cuenta de GitHub
-$env:GIT_COMMITTER_NAME  = $env:GIT_AUTHOR_NAME
-$env:GIT_COMMITTER_EMAIL = $env:GIT_AUTHOR_EMAIL
 
 # Cierre del loop: antes del barrido diario, actualiza la copia VIVA del repo de agentes (esta PC)
 # con lo que se haya mergeado (ej. un PR anterior de Alfred ya aprobado), para que el runtime tome
@@ -107,6 +101,10 @@ if ($Job -eq 'sweep' -and -not $DryRun) {
 # Roster (identidad/firma + system prompt de Alfred) + contexto del proyecto.
 . "$PSScriptRoot\agents.ps1"
 . "$PSScriptRoot\project.ps1"
+# Identidad de commits de Alfred (repo de agentes; el email no afecta el deploy aquí, pero mantenemos
+# atribución consistente con el resto de los agentes que escriben). Mismo lugar que la de Cody:
+# Set-AgentGitIdentity (project.ps1), que explica por qué la fija el wrapper y no el modelo.
+Set-AgentGitIdentity -Name 'Alfred (agent team)'
 $projectObj = Resolve-ProjectContext -Slug $Project
 $ownerName = Get-ProjectOwnerName -Project $projectObj
 $agent = Get-Agent -Name 'alfred'

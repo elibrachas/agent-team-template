@@ -27,6 +27,8 @@ queue/rejected/*
 queue/.deps-stage/
 # Backups con fecha de los archivos que sync-agents-repo.ps1 descartó para poder hacer fast-forward
 queue/sync-backups/
+# Candados de turno de respond-linear.ps1: un pedido a la vez por agente e issue
+queue/locks/
 audit/*
 !audit/.gitkeep
 # Project Lead: snapshot de Linear, plan del día, tareas y registro de decisiones (ver lead/README.md)

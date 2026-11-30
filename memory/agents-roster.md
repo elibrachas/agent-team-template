@@ -9,7 +9,7 @@
 | Agente | Emoji | Rol | Dónde vive | HITL |
 |---|---|---|---|---|
 | **Capi** | 🫒 | Project Lead / PM. Routea los pedidos del owner al agente correcto. Lee, propone, sintetiza; **puede crear issues en Linear** (convención canónica: `[Proposal]`/`agent-proposal`, Backlog, sin asignar). Dueño del plan persistente `projects/<slug>/roadmap.md` vía el cron `pm-progress-review`. No genera análisis propio. | listener (`respond-linear.ps1`) + `scripts/run-capi-roadmap.ps1` | 1 |
-| **Numa** | 📊 | Data analyst. Base de datos read-only, queries de cohortes / ARPU / funnel / anomalías, CAC y ROAS con el gasto de Google Ads. Crons `signup-to-paid-tracker`, `funnel-monitor` y `funnel-daily-pulse` (un mensaje diario a Discord con `run-skill.ps1 -DiscordWebhookVar`; no crea issue). | listener + `scripts/run-skill.ps1` | 1 |
+| **Numa** | 📊 | Data analyst. Base de datos read-only, queries de cohortes / ARPU / funnel / anomalías, CAC y ROAS con el gasto de Google Ads. Crons `signup-to-paid-tracker`, `funnel-monitor` y `funnel-daily-pulse` (un mensaje diario a Discord con `run-skill.ps1 -DiscordWebhookVar`; no crea issue). Costos: `ai-cost-monitor` (diario), `servers-weekly-review` (semanal) y `spend-monthly-report` (día 1). | listener + `scripts/run-skill.ps1` | 1 |
 | **Greta** | 📈 | Growth. Ads, SEO/AEO, email lifecycle, conversión. Crons `seo-weekly-review` y `aeo-weekly-review` con memoria persistente (loadout pesado desacoplado del listener, vía `run-greta-seo.ps1` / `run-greta-aeo.ps1`). | listener + wrappers dedicados | 1-2 |
 | **Pico** | 🎯 | Product. Insights → propuestas accionables: crea issues `[Proposal]` en Linear. Lee el repo del producto, la base, GA4, CrUX. Crons `product-idea-scan` y `product-shipped-digest`. | listener (`OperatingMode='creates-issues'`) + `scripts/run-pico-shipped.ps1` | 2 |
 | **Cody** | 💻 | Code. Lee el repo del producto, sincroniza main, crea branch `cody/*`, edita, corre el gating local (declarado en su override), commitea, pushea y abre PR con `gh pr create`. **Nunca mergea.** Sigue `AGENTS.md` + `CLAUDE.md` del producto. Scan semanal read-only `tech-debt-scan`. | listener (`OperatingMode='writes-code'`) + `scripts/run-cody-scan.ps1` | 2 |
@@ -76,8 +76,8 @@ Cuando un cambio de producto involucra UI nueva o iteración visual:
 3. **Daly** lee el issue + thread + design system + guía de interfaz + (vía Playwright) el estado actual de la UI. Deja `design/<slug>/ACM-X-<slug>/` con `brief.md` (spec para Cody), `mockup.html` (autocontenido) y `mockup-notes.md`. Comenta en Linear con links + 2-4 puntos clave.
 4. **El owner revisa el mockup.** Si va: `Cody: implementa el design de ACM-X`.
 5. **Cody** lee el brief de Daly PRIMERO (es la spec), después `AGENTS.md`/`CLAUDE.md` del producto; sincroniza main, crea branch, edita, corre el gating, commitea, pushea y abre el PR, linkeando la carpeta de Daly.
-6. **Cody archiva** la carpeta: `design/<slug>/ACM-X-<slug>/` → `design/<slug>/implemented/ACM-X-<slug>/`. No commitea el repo de agentes (el owner incluye el rename en su próximo commit).
-7. **Qualy** testea el preview del PR (`Qualy: testea el preview del PR ACM-X`) y reporta PASS/FAIL.
+6. **Cody archiva** la carpeta: `design/<slug>/ACM-X-<slug>/` → `design/<slug>/implemented/ACM-X-<slug>/`. Lo publica en un PR de este repo con `scripts/publish-design-output.ps1`, igual que Daly su mockup: nadie commitea la copia viva.
+7. **Qualy** testea el preview del PR (`Qualy: testea el preview del PR ACM-X`) y reporta PASS/FAIL. Si el producto no tiene previews, lo revisa en el sitio vivo después del deploy.
 8. **(Opcional) Daly hace visual QA** del preview contra su mockup.
 9. **El owner mergea** si todo está verde.
 

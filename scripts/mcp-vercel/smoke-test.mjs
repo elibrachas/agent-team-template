@@ -87,6 +87,16 @@ for (const p of projects.projects ?? []) {
   });
 }
 
+// Solo con VERCEL_BILLING=1. Imprime totales, porque no hay nada sensible: sin proyectos ni registros.
+if (env.VERCEL_BILLING === "1") {
+  console.log("\n== facturación del team");
+  const billing = await call("vercel_billing");
+  check("vercel_billing 7 días", billing, (r) => {
+    if (!r.complete) warned = true;
+    return `billed:${r.totals.billedUsd} effective:${r.totals.effectiveUsd} días:${r.days.length} servicios:${r.services.length} completo:${r.complete} día más pesado:${r.coverage.maxDayKB} KB`;
+  });
+}
+
 console.log("\n== guardas (tienen que FALLAR)");
 const denied = [
   ["proyecto fuera del pin", "vercel_deployments", { project: "prj" + "_FAKEnotPinnedXXXXXXXXXXXXX" }],

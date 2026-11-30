@@ -112,7 +112,8 @@ Qué le pides a cada uno:
 - **Cody** — implementar un issue aprobado; abre un PR y nunca mergea. Para algo
   dudoso, pídele primero el diagnóstico o la estimación («Cody: diagnostica… y
   dime el alcance antes de arreglarlo»).
-- **Qualy** — verificar: «testea el preview del PR de X», «revisa si este patrón
+- **Qualy** — verificar: «testea el preview del PR de X» (o, si el proyecto no
+  tiene previews, «X ya está desplegado; revísalo en el sitio»), «revisa si este patrón
   se repite en los logs desde tal fecha».
 - **Numa** — una pregunta de datos concreta, con el período y pidiendo el n.
 - **Greta** — SEO, AEO, copy de cara al cliente (carga la voz de marca).
@@ -133,7 +134,9 @@ botón quede invisible. Por eso:
    → puede ir directo a Cody, pero el comentario le pide que reuse los
    componentes existentes y que avise cuando abra el PR.
 3. **Todo PR que toca UI** → al día siguiente el plan trae
-   `Qualy: testea el preview del PR de…` **antes** del item de revisar y mergear.
+   `Qualy: testea el preview del PR de…` **antes** del item de revisar y mergear. Si el
+   proyecto no tiene previews, la revisión de Qualy va **después** del merge y del
+   deploy, en el sitio vivo, como paso de esa misma tarea.
 
 ## Lo que acompaña al plan
 

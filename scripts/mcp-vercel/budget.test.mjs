@@ -20,11 +20,11 @@ const baseEnv = {
   VERCEL_PROJECT_ID: "",
 };
 
-async function withServer(scenario, budgetMs, fn) {
+async function withServer(scenario, budgetMs, fn, extraEnv = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", new URL("./test-mock-fetch.mjs", import.meta.url).href, here("./index.mjs")],
-    env: { ...baseEnv, MOCK_SCENARIO: scenario, VERCEL_TOOL_BUDGET_MS: String(budgetMs) },
+    env: { ...baseEnv, MOCK_SCENARIO: scenario, VERCEL_TOOL_BUDGET_MS: String(budgetMs), ...extraEnv },
   });
   const client = new Client({ name: "budget-test", version: "0.0.1" }, { capabilities: {} });
   await client.connect(transport);
@@ -97,6 +97,43 @@ await withServer("ok", 20000, async (call) => {
   assert.equal(sum.data.complete, true);
   assert.equal(sum.data.requestsWithProblems, 2);
   assert.ok(sum.ms < 3000);
+
+  // Sin VERCEL_BILLING=1 la facturación del team no existe: ni se lista ni responde.
+  const billing = await call("vercel_billing", { since: "2026-10-25", until: "2026-10-26" });
+  assert.equal(billing.isError, true);
+  assert.match(billing.text, /no está habilitada/);
 });
+
+// 5) Facturación: un día por consulta, totales por día y por servicio, sin datos del proyecto.
+const BILLING_ON = { VERCEL_BILLING: "1" };
+await withServer("ok", 20000, async (call) => {
+  const r = await call("vercel_billing", { since: "2026-10-24", until: "2026-10-26" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.complete, true);
+  assert.deepEqual(r.data.days.map((d) => d.day), ["2026-10-24", "2026-10-25", "2026-10-26"]);
+  assert.deepEqual([r.data.totals.billedUsd, r.data.totals.effectiveUsd], [1.5, 2.25]);
+  assert.equal(r.data.services[0].service, "Fast Origin Transfer");
+  assert.ok(!r.text.includes("proyecto-que-no-debe-salir"), "los Tags no salen");
+  const bad = await call("vercel_billing", { since: "2026-01-01", until: "2026-10-26" });
+  assert.equal(bad.isError, true);
+  assert.match(bad.text, /máximo es 31/);
+}, BILLING_ON);
+
+// 6) Un día no responde → el resto vuelve, marcado incompleto y con el día que falta.
+await withServer("billing-one-fails", 20000, async (call) => {
+  const r = await call("vercel_billing", { since: "2026-10-24", until: "2026-10-26" });
+  assert.equal(r.isError, false, r.text);
+  assert.equal(r.data.complete, false);
+  assert.deepEqual(r.data.coverage.failedDays, ["2026-10-25"]);
+  assert.equal(r.data.totals.billedUsd, 1);
+  assert.match(r.data.note, /INCOMPLETOS/);
+}, BILLING_ON);
+
+// 7) Vercel no responde nunca → error dentro del tope: un cero se leería como "no gastamos nada".
+await withServer("hang", 2500, async (call) => {
+  const r = await call("vercel_billing", { since: "2026-10-01", until: "2026-10-31" });
+  assert.equal(r.isError, true);
+  assert.ok(r.ms < 6000, `tardó ${r.ms} ms con un tope de 2500`);
+}, BILLING_ON);
 
 console.log("budget.test.mjs OK");

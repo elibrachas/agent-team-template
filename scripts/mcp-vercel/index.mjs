@@ -10,6 +10,7 @@
 //   - vercel_build_logs    → estado + log de build de UN deployment
 //   - vercel_logs_summary  → errores de runtime agrupados (5xx + logs de error) en una ventana
 //   - vercel_request_logs  → filas de runtime con filtros (nivel, status, texto, deployment…)
+//   - vercel_billing       → facturación del team por día y por servicio (solo con VERCEL_BILLING=1)
 //
 // POR QUÉ un MCP y no curl: el token de Vercel NO puede ser read-only (Vercel solo deja acotarlo
 // por team/proyecto y vencimiento). El mismo token que lee logs puede borrar proyectos, tocar
@@ -28,6 +29,8 @@
 //   VERCEL_TEAM_ID      team_... dueño de los proyectos (si falta, se deduce del token).
 //   VERCEL_PROJECTS     "site=prj_...;app=prj_..." — proyectos permitidos en esta corrida.
 //   VERCEL_PROJECT_ID   un solo prj_... (legado / corrida local sin wrapper).
+//   VERCEL_BILLING      "1" habilita vercel_billing. La facturación es de TODO el team y el pin no la
+//                       acota: solo la prende el .mcp.json de quien la necesita (servers.mcp.json y spend.mcp.json).
 //
 // Sin token o sin proyectos el proceso NO aborta: levanta y cada tool devuelve "fuente Vercel no
 // configurada", así el agente degrada declarándolo en vez de romper la corrida.
@@ -44,6 +47,10 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import {
+  aggregateCharges,
+  billingDays,
+  billingQueryWindow,
+  parseChargesJsonl,
   DEPLOYMENT_ID_RE,
   DEPLOYMENT_STATES,
   LOG_LEVELS,
@@ -69,6 +76,8 @@ import {
 
 const TOKEN = (process.env.VERCEL_API_TOKEN || process.env.VERCEL_TOKEN || "").trim();
 const PROJECTS = parseProjects(process.env);
+const BILLING_ENABLED = String(process.env.VERCEL_BILLING || "").trim() === "1";
+const BILLING_CONCURRENCY = 4;
 let teamId = TEAM_ID_RE.test((process.env.VERCEL_TEAM_ID || "").trim()) ? process.env.VERCEL_TEAM_ID.trim() : "";
 
 const HOSTS = { api: "https://api.vercel.com", web: "https://vercel.com" };
@@ -123,7 +132,8 @@ const OUT_OF_TIME =
 
 // ÚNICA salida a la red. Método fijo (GET), hosts fijos, sin seguir redirects.
 // `deadline` (epoch ms) es el tope de la llamada a la tool: ni el timeout ni los reintentos lo pasan.
-async function vget(host, path, query = {}, { timeoutMs = REQUEST_TIMEOUT_MS, retries = 1, deadline = newDeadline() } = {}) {
+// `raw` devuelve el texto de la respuesta sin parsear (la facturación es JSONL, no JSON).
+async function vget(host, path, query = {}, { timeoutMs = REQUEST_TIMEOUT_MS, retries = 1, deadline = newDeadline(), raw = false } = {}) {
   if (!TOKEN) {
     throw new VercelError("fuente Vercel no configurada (falta VERCEL_API_TOKEN en el env de la corrida)");
   }
@@ -141,7 +151,7 @@ async function vget(host, path, query = {}, { timeoutMs = REQUEST_TIMEOUT_MS, re
     try {
       res = await fetch(url, {
         method: "GET",
-        headers: { Authorization: `Bearer ${TOKEN}`, Accept: "application/json" },
+        headers: { Authorization: `Bearer ${TOKEN}`, Accept: raw ? "*/*" : "application/json" },
         redirect: "error",
         signal: ac.signal,
       });
@@ -152,6 +162,7 @@ async function vget(host, path, query = {}, { timeoutMs = REQUEST_TIMEOUT_MS, re
       throw new VercelUnavailable(e?.name === "AbortError" ? OUT_OF_TIME : `error de red hablando con Vercel (${e?.name || "?"}).`);
     }
     clearTimeout(timer);
+    if (raw && res.ok) return text;
     let body = null;
     try { body = text ? JSON.parse(text) : null; } catch { /* respuesta no-JSON */ }
     if (res.ok) return body;
@@ -366,6 +377,22 @@ const TOOLS = [
         requestId: { type: "string", description: "Un request puntual (de vercel_logs_summary o de un header x-vercel-id)." },
         limit: { type: "number", description: "Filas. Default 20, máximo 100." },
         expand: { type: "boolean", description: "Mensajes largos completos (stack traces). Default false." },
+      },
+    },
+  },
+  {
+    name: "vercel_billing",
+    description:
+      "Vercel (solo lectura) — facturación de TODO el team por día y por servicio, con totales (FOCUS: billedUsd = lo facturado; " +
+      "effectiveUsd = además, el prorrateo de la suscripción). Sin detalle por proyecto ni registros sueltos. Un día de facturación corta a " +
+      "medianoche de Pacífico; un día con open: true no terminó y no sirve para proyectar. Por día vienen los 5 servicios más caros; " +
+      "`services` trae todos en la ventana. Pide un día por vez: mira siempre `complete`; si es false, los totales son un PISO y " +
+      "`coverage` dice qué días faltan o se cortaron. Hasta 31 días por llamada: si se acaba el tiempo, repite con los días de `missingDays`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: { type: "string", description: "Primer día de facturación, YYYY-MM-DD. Default: 6 días antes de until." },
+        until: { type: "string", description: "Último día de facturación (incluido), YYYY-MM-DD. Default: ayer (UTC)." },
       },
     },
   },
@@ -590,17 +617,68 @@ async function toolRequestLogs(args, deadline) {
   });
 }
 
+async function toolBilling(args, deadline) {
+  if (!BILLING_ENABLED) throw new VercelError("vercel_billing no está habilitada en esta corrida (VERCEL_BILLING=1 en el .mcp.json).");
+  const days = billingDays(args);
+  const ownerId = await getTeamId(deadline);
+  const records = [];
+  const missingDays = [];
+  const failedDays = [];
+  const truncatedDays = [];
+  let maxBytes = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < days.length) {
+      const day = days[next++];
+      if (deadline - Date.now() < 1000) { missingDays.push(day); continue; }
+      try {
+        const text = await vget("api", "/v1/billing/charges", { teamId: ownerId, ...billingQueryWindow(day) }, { timeoutMs: LOGS_TIMEOUT_MS, deadline, raw: true });
+        const parsed = parseChargesJsonl(text);
+        records.push(...parsed.records);
+        maxBytes = Math.max(maxBytes, parsed.bytes);
+        if (parsed.truncated) truncatedDays.push(day);
+      } catch (e) {
+        // Un rechazo (401/403) es igual para todos los días: se propaga. Si Vercel no contestó, se anota el día.
+        if (!(e instanceof VercelUnavailable)) throw e;
+        failedDays.push(day);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(BILLING_CONCURRENCY, days.length) }, worker));
+  if (failedDays.length + missingDays.length === days.length) throw new VercelUnavailable(OUT_OF_TIME);
+
+  const summary = aggregateCharges(records);
+  const withData = new Set(summary.days.map((d) => d.day));
+  const noData = days.filter((d) => !withData.has(d) && !failedDays.includes(d) && !missingDays.includes(d) && !truncatedDays.includes(d));
+  const complete = failedDays.length + missingDays.length + truncatedDays.length === 0;
+  return ok({
+    scope: "todo el team (sin detalle por proyecto)",
+    window: { since: days[0], until: days[days.length - 1] },
+    currency: "USD",
+    complete,
+    ...summary,
+    coverage: { daysRequested: days.length, failedDays: failedDays.sort(), missingDays: missingDays.sort(), truncatedDays: truncatedDays.sort(), noData, maxDayKB: Math.round(maxBytes / 1024) },
+    note:
+      (complete ? "" : "ATENCIÓN — totales INCOMPLETOS: son un piso. Repite la consulta con los días de failedDays y missingDays; un día de truncatedDays superó el tope de 4 MB de la API y no se puede completar. ") +
+      (noData.length ? `Sin datos para ${noData.join(", ")}: Vercel todavía no los cerró o no hubo consumo. ` : "") +
+      "Es un costo del team, no de un producto.",
+  });
+}
+
 const HANDLERS = {
   vercel_projects: toolProjects,
   vercel_deployments: toolDeployments,
   vercel_build_logs: toolBuildLogs,
   vercel_logs_summary: toolLogsSummary,
   vercel_request_logs: toolRequestLogs,
+  vercel_billing: toolBilling,
 };
 
 const server = new Server({ name: "vercel", version: "0.1.0" }, { capabilities: { tools: {} } });
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+server.setRequestHandler(ListToolsRequestSchema, async () => ({
+  tools: BILLING_ENABLED ? TOOLS : TOOLS.filter((t) => t.name !== "vercel_billing"),
+}));
 
 server.setRequestHandler(CallToolRequestSchema, async (req) => {
   const { name, arguments: args = {} } = req.params;
@@ -611,7 +689,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
   } catch (e) {
     // Los mensajes propios (VercelError / guard) son seguros de mostrar; cualquier otra cosa se
     // reduce al nombre del error para no filtrar URLs ni headers en un stack.
-    const known = e instanceof VercelError || /^(fuente Vercel|proyecto '|tiempo |nivel |statusCode )/.test(String(e?.message || ""));
+    const known = e instanceof VercelError || /^(fuente Vercel|proyecto '|tiempo |nivel |statusCode |since |until |día |ventana )/.test(String(e?.message || ""));
     return fail(`${name} falló: ${known ? e.message : `error inesperado (${e?.name || "Error"})`}`);
   }
 });

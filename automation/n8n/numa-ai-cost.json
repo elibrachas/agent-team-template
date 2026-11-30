@@ -1,0 +1,79 @@
+{
+  "_uso_": "Costo DIARIO de IA del producto por Numa 📊 (skill del proyecto projects/acme/skills/ai-cost-monitor). Deja el espejo en queue/pending-review/ y abre un [Alert] solo si pasa un umbral. Antes de activarlo: la tabla de uso, los precios y los umbrales de la skill completos. Importa inactivo → Execute Workflow → activa.",
+  "name": "acme · numa-ai-cost (diario 08:15)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Argentina/Buenos_Aires"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-numa-ai-cost",
+      "name": "Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "command": "powershell -ExecutionPolicy Bypass -NoProfile -File \"C:\\agents\\agent-team-template\\scripts\\run-skill.ps1\" -Skill ai-cost-monitor -Project acme"
+      },
+      "id": "exec-numa-ai-cost",
+      "name": "Run ai-cost-monitor",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "log-numa-ai-cost",
+      "name": "Resultado (stdout)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Cron": {
+      "main": [
+        [
+          {
+            "node": "Run ai-cost-monitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run ai-cost-monitor": {
+      "main": [
+        [
+          {
+            "node": "Resultado (stdout)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

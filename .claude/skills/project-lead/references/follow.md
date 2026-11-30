@@ -44,10 +44,16 @@ Siempre en el mismo issue, y siempre dentro del alcance del pedido original.
   agente no está respondiendo. Suele ser el límite de su cuenta o el server.
 - **Checks en rojo.** Mira cuál falla (`gh pr checks <n> --repo <repo>`) y dilo:
   `Cody: en tu PR falla <job>: <el error, en una línea>. Arréglalo en el mismo PR, sin ampliar el alcance.`
-- **El cambio se ve.**
+  En un proyecto sin previews, el chequeo de CI corre una vez al abrir el PR: antes de pasárselo al
+  owner, córrelo sobre el último commit (`gh workflow run ci.yml --repo <owner/repo> --ref <rama>`).
+- **El cambio se ve, y el proyecto tiene preview.**
   `Qualy: testea el preview del PR <url>. Tiene que pasar esto: <dos o tres comportamientos concretos del issue>. Pruébalo también en mobile.`
+- **El cambio se ve, sin preview.** Después del merge se despliega, verificas en vivo que el build
+  es el nuevo, y recién ahí:
+  `Qualy: <ID> ya está desplegado en <sitio>. Revisa ahí: <dos o tres comportamientos concretos del issue>. Pruébalo también en mobile, sin enviar formularios ni pagar.`
 - **Qualy encontró algo.**
-  `Cody: Qualy encontró esto en el preview de tu PR: <el hallazgo>. Corrígelo en el mismo PR.`
+  `Cody: Qualy encontró esto en <el preview de tu PR | el sitio, ya desplegado>: <el hallazgo>. Corrígelo en el mismo issue.`
+  Si está en producción y rompe algo que se usa, antes se vuelve a la versión anterior y se lo cuentas al owner.
 - **El agente preguntó algo.** Contesta tú solo si la respuesta está en el issue,
   en el repo o en una decisión que el owner ya tomó, y di de dónde sale:
   `Cody: usa el endpoint que ya existe en app/api/checkout (es el que cita el issue). Sigue con eso.`
@@ -90,6 +96,9 @@ Después comprueba lo que el diff da por cierto, contra la fuente:
   tres observaciones ciertas dos minutos después.
 - **El preview**: ábrelo si puedes. Los de Vercel suelen pedir login; en ese caso
   di «el build pasa, el preview no lo pude abrir», no «probado».
+- **Sin preview**, lo que puedes decir antes del merge es: revisor automático sin hallazgos, CI en
+  verde sobre el último commit y el gating local que corrió Cody. Que compila y que se ve bien no se
+  comprueba hasta el deploy: dilo así.
 - **Qué vas a mirar después del merge** para saber que funcionó. Anótalo en la
   tarea (`--note`), así no depende de que te acuerdes.
 
@@ -160,7 +169,9 @@ mañana arranca por `lead follow`.
 
 ## Cuándo soltar
 
-- **Dos corridas fallidas seguidas**: avísale; no es un problema de la tarea.
+- **Dos corridas fallidas seguidas**: avísale; no es un problema de la tarea. Antes, en este orden:
+  empareja cada pedido con su respuesta en el hilo completo; mide el largo del prompt con
+  `respond-linear.ps1 … -DryRun` (Windows corta en 32.767 caracteres); y después el audit, n8n y el webhook.
 - **Tres idas y vueltas entre Cody y Qualy sin cerrar**: para y pásale el cuadro.
   El pedido estaba mal definido; hay que reescribirlo, no insistir.
 - **Cinco días esperando al owner**: pregúntale una vez si sigue o se deja, y

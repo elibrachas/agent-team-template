@@ -1,0 +1,79 @@
+{
+  "_uso_": "Gasto del MES que cerró, por producto y por proveedor, al lado de lo cobrado, por Numa 📊 (skill projects/acme/skills/spend-monthly-report). Día 1 de cada mes. Usa spend.mcp.json. Importa inactivo → Execute Workflow → activa.",
+  "name": "acme · numa-spend (día 1, 09:00)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Argentina/Buenos_Aires"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 1 * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-numa-spend",
+      "name": "Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "command": "powershell -ExecutionPolicy Bypass -NoProfile -File \"C:\\agents\\agent-team-template\\scripts\\run-skill.ps1\" -Skill spend-monthly-report -Project acme"
+      },
+      "id": "exec-numa-spend",
+      "name": "Run spend-monthly-report",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "log-numa-spend",
+      "name": "Resultado (stdout)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Cron": {
+      "main": [
+        [
+          {
+            "node": "Run spend-monthly-report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run spend-monthly-report": {
+      "main": [
+        [
+          {
+            "node": "Resultado (stdout)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

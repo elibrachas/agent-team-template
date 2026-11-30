@@ -14,7 +14,7 @@ ya armadas para contestar con una letra y el trabajo que ya verificó.
 No es un agente más del server. Es Claude Code en tu máquina, siguiendo la skill
 [`.claude/skills/project-lead`](../.claude/skills/project-lead/SKILL.md), con
 tres piezas: un sync determinístico, un CLI y un script que cierra issues en
-Linear. Hay además un tablero local, opcional.
+Linear. Hay además un tablero local, que la rutina deja levantado.
 
 ```
 Linear + GitHub ──sync.mjs──▶ lead/state/snapshot.json
@@ -141,11 +141,12 @@ contra lo que el lead verifica cada propuesta:
 node lead/scripts/lead.mjs shipped --team=ACM
 ```
 
-### El tablero (opcional)
+### El tablero
 
-Muestra lo mismo que la charla, con botones. No forma parte de la rutina. Para
-levantarlo — queda en segundo plano, sin ventana, y si ya había uno corriendo
-lo reemplaza:
+Muestra lo mismo que la charla, con botones, en http://127.0.0.1:4747. La rutina
+de la mañana lo deja levantado al terminar el plan y, mientras haya tareas en
+marcha, el seguimiento lo vuelve a levantar si no responde. Para levantarlo a
+mano (queda en segundo plano, sin ventana, y reemplaza al que hubiera):
 
 ```bash
 npm run lead:start
@@ -325,7 +326,8 @@ lead/
   lead, no del script. Trae 45 días (`sync.shippedDays`) de los repos donde
   mergeas; los de solo lectura no entran.
 - **Los previews de un PR pueden pedir login** (los de Vercel, por ejemplo): el
-  lead puede leer el diff y comprobar la base, pero no abrir el preview. Lo que
+  lead puede leer el diff y comprobar la base, pero no abrir el preview. En un
+  producto sin previews, lo que se ve se prueba en el sitio vivo después del deploy. Lo que
   se ve lo prueba Qualy.
 - El resumen semanal de Pico cuenta todo lo que pasó a `Done`, así que la
   primera tanda grande de reportes archivados va a inflar esa cifra una vez.

@@ -252,12 +252,16 @@ export const SECURITY_LEVELS = { alta: "🔴", media: "🟡", baja: "⚪", "sin 
  * Registros que traen números del producto: los de Numa (conversión, funnel), los de Greta
  * (SEO, AEO) y los reportes de salud de Qualy. Sus títulos llevan el número principal, así
  * que el último de cada serie es la foto del proyecto. Quedan afuera los ticks, los planes,
- * los changelogs y los log reviews (esos van a seguridad).
+ * los changelogs, los log reviews y los `[Report] seguridad` de Qualy (esos van a seguridad).
+ *
+ * `content`: el proyecto solo tiene a Leda (un bundle de solo contenido). Ahí sus números son las
+ * notas publicadas (el tick de publicación) y el banco de ideas (`[Topics] Cargadas`), y no hay otros.
  */
-export function isMetricRecord(issue) {
+export function isMetricRecord(issue, { content = false } = {}) {
   if (classOf(issue.kind) !== "record" || issue.kind === "plan") return false
+  if (content) return issue.source === "leda"
   if (!["numa", "greta", "qualy"].includes(issue.source)) return false
-  return !/tick|log[- ]review|digest semanal|qu[eé] se actualiz/i.test(issue.title ?? "")
+  return !/tick|log[- ]review|digest semanal|qu[eé] se actualiz|\] seguridad\b/i.test(issue.title ?? "")
 }
 
 // ---------------------------------------------------------------------------

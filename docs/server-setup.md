@@ -187,6 +187,12 @@ Gasto, clics y conversiones por campaña y por día, para calcular CAC y ROAS. E
 3. `.env.server`: nada nuevo. Si hay una línea `GOOGLE_ADS_DEVELOPER_TOKEN=...`, bórrala.
 4. Smoke directo (comando en el doc) y después un `Numa: ¿cuánto gastamos ayer en Google Ads?` en un issue del team.
 
+### 6e. Playwright de Qualy y Daly (versión fijada) y previews protegidos
+
+`qa.mcp.json` y `design.mcp.json` fijan la versión de `@playwright/mcp`. El browser de esa versión se instala una vez, con el usuario real (el de `CLAUDE_USERPROFILE`, no SYSTEM): `npx -y @playwright/mcp@0.0.83 install-browser chromium`. Sin eso, Qualy y Daly no levantan. Al subir la versión, primero el browser y después el cambio.
+
+Opcional: si tus previews están detrás de Vercel Authentication, configura el secreto por proyecto con [`vercel-preview-bypass.md`](vercel-preview-bypass.md) § Alta. Los secretos los creas y guardas tú; ningún agente los genera ni los lee.
+
 ## 7. El wrapper de corrida (PowerShell)
 
 `scripts\run-skill.ps1`. Pruébalo a mano:
@@ -271,9 +277,9 @@ Cada agente tiene un `OperatingMode` en `scripts/agents.ps1` que define su loado
 - **Numa / Greta** — `comment-only`. Leen, consultan sus fuentes y dejan UN comentario.
 - **Capi** — `lead-triage-and-create`. Lee, rutea, comenta y **puede crear issues** (`[Proposal]`, Backlog, sin asignar). No escribe archivos ni cambia estado/prioridad/asignación de issues existentes.
 - **Pico** — `creates-issues`. Además de comentar, crea issues `[Proposal]` con citas concretas del repo del producto. Si la propuesta toca UI, carga el design system o sugiere un mockup de Daly.
-- **Cody** — `writes-code`. Lee y **escribe código en el repo del producto** (`productRepoPath`), crea ramas `cody/*` y abre PRs. Si existe un brief de Daly en `design/<proyecto>/<IssueId>-<slug>/`, lo usa como spec y al terminar lo archiva en `implemented/`. No mergea ni cambia el estado del issue. Requiere `gh auth login` (o `GH_TOKEN`) una vez.
+- **Cody** — `writes-code`. Lee y **escribe código en el repo del producto** (`productRepoPath`), crea ramas `cody/*` y abre PRs. Si existe un brief de Daly en `design/<proyecto>/<IssueId>-<slug>/`, lo usa como spec y al terminar lo archiva en `implemented/` con otro PR de este repo. No mergea ni cambia el estado del issue. Requiere `gh auth login` (o `GH_TOKEN`) una vez.
 - **Qualy** — `qa-tests` + MCP con Playwright. QA de previews de PRs, smoke no destructivo de producción, revisión de logs (Supabase + Vercel por el MCP read-only `mcp__vercel__*`) y revisión semanal de seguridad (`security-review`). Reporta PASS/FAIL; no escribe código.
-- **Daly** — `design-creates-mockups` + MCP con Playwright. Comenta y **escribe mockups** (HTML/CSS autocontenido) + `brief.md` en `design/`. Nunca escribe en el repo del producto.
+- **Daly** — `design-creates-mockups` + MCP con Playwright. Comenta, **escribe mockups** (HTML/CSS autocontenido) + `brief.md` en `design/` y los publica en un PR de este repo (`scripts/publish-design-output.ps1`; necesita `GH_TOKEN` con permiso de push). Nunca escribe en el repo del producto.
 - **Leda** — `content-publishes` + `scripts/leda-helpers.ps1` (API del CMS + generación de imágenes) + `scripts/seed-topics.ps1` (banco de ideas). Scan semanal que carga ideas al banco `topics`, cron diario que escribe una nota desde ese banco (o el refresh de una publicada), genera la imagen, la agenda con ventana de cancelación y crea un issue `[Content]`; un tick diario publica lo que venció (§ 9a). Nunca escribe en el repo del producto.
 - **Alfred** — wrapper dedicado (ver 6c).
 
@@ -293,6 +299,8 @@ Cada agente tiene un `OperatingMode` en `scripts/agents.ps1` que define su loado
 - [ ] (Vercel, opcional) `npm ci` en `scripts\mcp-vercel` + `VERCEL_API_TOKEN` en `.env.server` (y ningún `VERCEL_API_TOKEN` viejo en los `.env.<slug>`) + `scripts\run-qualy.ps1 -Job log-review -Project <slug> -DryRun` muestra la línea `Vercel :` con el pin y `token cargado`
 - [ ] (MySQL, opcional) usuario con GRANT por columna + túnel SSH + `MYSQL_*` en `.env.<slug>` + `npm ci; npm test` en `scripts\mcp-mysql`
 - [ ] (Google Ads, opcional, § 6d) API habilitada + nivel Explorer + service account con rol «Solo lectura» en la cuenta + `google-ads-mcp` instalado con `uv tool` o `pipx` + smoke OK + `Numa:` contesta el gasto de ayer
+- [ ] (Qualy y Daly) browser de la versión fijada de Playwright MCP instalado con el usuario real (§ 6e) + `scripts\check-preview-bypass.ps1 -SelfTest` OK
+- [ ] (Costos, opcional) tabla de uso, precios, umbrales y costos fijos completos en las skills `ai-cost-monitor`, `servers-weekly-review` y `spend-monthly-report`
 - [ ] (Discord, opcional) webhook del canal en `.env.<slug>` + `run-skill.ps1 -Skill funnel-daily-pulse -Project <slug> -DiscordWebhookVar <VAR> -DryRun` muestra `Discord : <VAR> → configurado`
 - [ ] (Leda) tick diario a la hora que quieras (§ 9a) + su hora en `$TickProjects` del health check
 - [ ] (opcional, § 9b) zona horaria de n8n configurada (`GENERIC_TIMEZONE`) y la hora del tick de Leda revisada en el mismo cambio

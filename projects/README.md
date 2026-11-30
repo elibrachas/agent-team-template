@@ -43,12 +43,13 @@ projects/<slug>/
 | `productUrl` | sí | URL de producción (`https://acme.example`). `{{PRODUCT_URL}}`; la usan Qualy (smoke), Greta (SEO/AEO) y Leda. |
 | `productionDomain` | opcional | Dominio canónico de producción, con `www` si el apex redirige. Ningún script lo lee: es la referencia para skills y overrides que arman URLs públicas (un apex que redirige puede perder headers como `Authorization`). |
 | `productStack` | sí | Stack en una línea (framework, base, CMS, pagos, package manager, deploy). `{{PRODUCT_STACK}}`. |
-| `vercel` | opcional | Pin del MCP read-only de Vercel: `teamId` + `projects[{ key, id, name, role }]` (ver "Vercel read-only"). |
+| `liveDomains` | opcional | Hosts (sin `https://`) que los crons de SEO/AEO pueden leer en vivo con un `WebFetch` acotado a ellos. Vacío = sin WebFetch. |
+| `vercel` | opcional | Pin del MCP read-only de Vercel: `teamId` + `projects[{ key, id, name, role }]` (ver "Vercel read-only"). Con `teamSlug` + `projects[].previewBypassVar` (el NOMBRE de una variable), Qualy abre los previews protegidos (`docs/vercel-preview-bypass.md`). |
 | `dbTunnel` | opcional | Si la base del producto es MySQL en una VM: `host`, `user`, `localPort`, `remotePort` del túnel SSH que mantiene `scripts/db-tunnel.ps1 -Project <slug>` (las env vars `DB_TUNNEL_*` de `.env.<slug>` ganan). No son secretos. Ver `docs/mysql-readonly-source.md`. |
 | `envFile` | sí | Archivo de variables del proyecto (`.env.acme`), que se carga encima de `.env.server`. |
 | `contextDir` | sí | Directorio de contexto (`projects\acme`). `{{PROJECT_CONTEXT_DIR}}`. |
 | `mcpConfig` | sí | MCP default de los agentes del proyecto (p. ej. `plugins\team-growth\.mcp.json`). |
-| `mcpVariants` | opcional | Mapa `variante → archivo` para agentes/jobs con loadout propio: `qa`, `design`, `seo`, `aeo`. Fallback: `mcpConfig`. Una skill puede pedir una variante para sí misma con `mcp_variant:` en su frontmatter. |
+| `mcpVariants` | opcional | Mapa `variante → archivo` para agentes/jobs con loadout propio: `qa`, `design`, `seo`, `aeo`, `servers`, `spend`. Fallback: `mcpConfig`. Una skill puede pedir una variante para sí misma con `mcp_variant:` en su frontmatter. |
 | `payload` | opcional | Contrato del CMS del blog para el pipeline de Leda (ver "El bloque `payload`"). |
 | `languageConvention` | sí | Convención de idioma del copy customer-facing. `{{LANGUAGE_CONVENTION}}`. |
 | `strategicFocus` | sí | Foco estratégico actual (qué se prioriza, qué queda fuera de scope). `{{STRATEGIC_FOCUS}}`. |

@@ -19,7 +19,7 @@ El repo trae un proyecto de ejemplo, **Acme** (`projects/acme`, team de Linear `
   Numa: ¿cuánto convirtió ayer por canal?
   ```
   Un workflow de n8n recibe el webhook, detecta el nombre y corre el agente con `claude -p`. El agente responde en el mismo issue con un comentario firmado `🤖 Numa 📊: ...`.
-- Algunos agentes **corren solos por cron** (skills programadas en n8n): reportes diarios, un pulso diario del funnel a Discord, revisiones semanales de SEO/AEO y de seguridad, escaneo de deuda técnica, el banco de ideas del blog, priorización del roadmap.
+- Algunos agentes **corren solos por cron** (skills programadas en n8n): reportes diarios, un pulso diario del funnel a Discord, revisiones semanales de SEO/AEO y de seguridad, escaneo de deuda técnica, el banco de ideas del blog, costos (IA, servidores y gasto del mes), priorización del roadmap.
 - Cada skill declara un **nivel HITL** (human-in-the-loop): **1** = lee y reporta, **2** = propone y espera tu OK, **3** = ejecuta una acción reversible con audit (hoy solo la carga del banco de ideas del blog).
 - Los cambios de código **siempre son PRs**: Cody abre el PR en el repo del producto; tú lo revisas y lo mergeas.
 - **Alfred** es un meta-agente: cuando un agente actúa mal, diagnostica la causa raíz y abre un PR contra **este** repo (prompts, wrappers, skills, docs).
@@ -58,12 +58,12 @@ flowchart LR
 | Agente | Rol | Qué hace |
 |---|---|---|
 | **Capi** 🫒 | Project Lead / routing | Responde, rutea al agente correcto, crea issues para trackear trabajo y prioriza el roadmap. |
-| **Numa** 📊 | Data | Funnel, conversión, revenue y anomalías (Supabase, GA4, Stripe — solo lectura). |
+| **Numa** 📊 | Data | Funnel, conversión, revenue, anomalías y costos (Supabase, GA4, Stripe, Google Ads, Vercel — solo lectura). |
 | **Greta** 📈 | Growth | Ads, SEO, AEO, email y copy customer-facing. Revisiones semanales por cron. |
 | **Pico** 🎯 | Product | Convierte insights en propuestas (`[Proposal]`) y escanea ideas de producto. |
 | **Cody** 💻 | Code | Lee y escribe el repo del producto, corre el gating local y **abre PRs**. Nunca mergea. |
 | **Qualy** 🧪 | QA | Tests, smoke de producción no destructivo y review visual de previews. Reporta PASS/FAIL. |
-| **Daly** 🎨 | UX/UI | Escribe **mockups HTML reales** + un brief para Cody en `design/`. |
+| **Daly** 🎨 | UX/UI | Escribe **mockups HTML reales** + un brief para Cody en `design/`, y los publica en un PR de este repo. |
 | **Leda** 📖 | Contenido | Mejora drafts del blog, genera la imagen, agenda y publica con ventana de cancelación. |
 | **Alfred** 🎩 | Meta-agente | Mejora a los otros agentes con PRs a este repo. |
 
@@ -95,6 +95,8 @@ agent-team-template/
 │   ├── run-*.ps1       # wrappers dedicados (Alfred, roadmap de Capi, scan de Cody, SEO/AEO de Greta, Qualy…)
 │   ├── sync-*.ps1      # ponen al día la copia viva de este repo y las de los repos del producto
 │   ├── seed-topics.ps1 # carga ideas al banco `topics` del CMS (lo usa Leda)
+│   ├── publish-design-output.ps1  # lleva los mockups de Daly a un PR sin commitear la copia viva
+│   ├── playwright-vercel-bypass/  # deja que Qualy abra previews protegidos (opcional)
 │   ├── op-env.mjs      # secretos con 1Password + age (`npm run env:*`)
 │   └── mcp-*/          # MCPs propios (Core Web Vitals, Search Console, Vercel, MySQL)
 ├── lead/               # Project Lead: sync de Linear, CLI, tablero local opcional (estado en lead/state/, NO se versiona)
@@ -131,11 +133,14 @@ Checklist completo para sumar un proyecto: [`docs/add-a-new-project.md`](docs/ad
 - **Core vs. overrides por proyecto.** Un solo equipo sirve a varios proyectos. Lo que mejora *cómo trabaja un agente* va al core (`agents.ps1`, wrappers); lo que cambia *el dominio* (tablas, tono, stack, comandos de gating) va a `projects/<slug>/`. Mejoras una vez y impacta en todos los proyectos.
 - **Human-in-the-loop siempre.** Los agentes proponen; las personas deciden. Nada se mergea, se publica ni se ejecuta en producción sin un gate humano explícito (review de PR, aprobación del issue, ventana de cancelación).
 - **Cambios de código solo por PR.** Cody y Alfred abren PRs; nunca mergean.
+- **Un pedido a la vez por agente e issue.** Cada corrida atiende su propio comentario, en el orden en que se escribieron, y Cody relee el hilo antes de cada push: un «frena» siempre llega a tiempo.
 - **Firmas anti-loop.** Los agentes comentan con la API key de una persona, así que cada respuesta arranca con `🤖 <Nombre> <Emoji>:` y el listener ignora todo comentario que empiece con `🤖`.
 - **Guard de runaway por tiempo, no por presupuesto.** Con una suscripción, el costo no limita; el riesgo real es un loop colgado. Cada agente declara `TimeoutMinutes` y un watchdog mata el árbol de procesos al vencer. `--max-budget-usd` queda como respaldo.
 - **Mínimo privilegio en headless.** `--strict-mcp-config`, `--permission-mode dontAsk` y una allowlist de tools corta por wrapper. Los MCP de datos corren en `--read-only`.
 - **Cero secretos en el repo.** Los `.mcp.json` usan `${VARIABLE}`; los valores viven en `.env.server` / `.env.<slug>` (o en 1Password, con `.env.local.tpl` + `.env.local.age`), que están en `.gitignore`.
 - **Verificar contra el código, no contra la memoria.** La base de conocimiento envejece y las apps cambian todos los días por fuera de Linear. Un agente que propone o diagnostica confirma el hecho en la rama principal del producto antes de afirmarlo; si el código desmiente al contexto, manda el código.
+- **Datos reales, no estimados.** Un reporte lee cada número de su fuente ese día, nombra lo que no pudo leer en vez de contarlo como cero y no suma dos monedas.
+- **Mergear no siempre es publicar.** El flujo con previews es el default; si tu producto corre en un servidor propio, la revisión visual va en el sitio vivo después del deploy ([`docs/deploy-sin-previews.md`](docs/deploy-sin-previews.md)).
 - **Un board que se puede leer.** Lo que pide una decisión y lo que solo deja constancia se separan por label; los registros se archivan solos a los 2 días y una corrida sin novedades no crea issue.
 
 ---

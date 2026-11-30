@@ -27,12 +27,15 @@ Los workflows `core · ...` son del sistema (uno por instalación); los `acme ·
 | `qualy-log-review.json` | `acme · qualy-log-review` | Revisión diaria de logs del backend; issue solo si hay un bug accionable | `0 8 * * *` |
 | `qualy-security-review.json` | `acme · qualy-security-review` | Review de seguridad semanal, read-only: un `[QA-sec]` por hallazgo nuevo + un `[Report]` por corrida (skill del proyecto `security-review`) | `30 4 * * 2` |
 | `numa-daily-pulse.json` | `acme · numa-daily-pulse` | Pulso diario del funnel (últimas 24 h vs. promedio de 7 días) en UN mensaje a Discord; no crea issue (skill del proyecto `funnel-daily-pulse`, `-DiscordWebhookVar`) | `30 8 * * *` |
+| `numa-ai-cost.json` | `acme · numa-ai-cost` | Costo diario de IA del producto, con cierre del mes proyectado; abre un `[Alert]` solo si pasa un umbral (skill del proyecto `ai-cost-monitor`) | `15 8 * * *` |
+| `numa-servers.json` | `acme · numa-servers` | Reporte semanal de servidores: facturación de Vercel y tamaño de cada base contra su plan (skill del proyecto `servers-weekly-review`) | `0 10 * * 1` |
+| `numa-spend.json` | `acme · numa-spend` | Gasto del mes que cerró, por producto y por proveedor, al lado de lo cobrado (skill del proyecto `spend-monthly-report`) | `0 9 1 * *` |
 | `sync-product-repos.json` | `acme · sync-product-repos` | Pone al día las copias locales de los repos del producto que leen los agentes (fetch + fast-forward en la rama default, sin pisar trabajo). Sin LLM | `0 2 * * *` |
 | `greta-seo-weekly.json` | `acme · greta-seo-weekly` | Revisión SEO semanal (GA4 + Search Console + Core Web Vitals + frontend) → reporte y propuestas | `0 4 * * 1` |
 | `greta-aeo-weekly.json` | `acme · greta-aeo-weekly` | Revisión AEO semanal (canal AI Assistant de GA4 + AEO-readiness del frontend) → reporte y propuestas | `0 4 * * 4` |
 | `_template-skill-cron.json` | `__PROJECT__ · __SKILL__` | Template para automatizar una skill nueva (ver abajo) | `__CRON__` |
 
-Cada JSON trae un campo `_uso_` con la explicación detallada del workflow (n8n lo ignora al importar). Los cron de las skills salen del `schedule:` del frontmatter de cada `SKILL.md`: si cambias uno, sincroniza ambos. Las skills de proyecto (`content-topic-scan`, `funnel-daily-pulse`, `security-review`) viven en `projects/<slug>/skills/`; `run-skill.ps1` las encuentra igual que a las de los plugins.
+Cada JSON trae un campo `_uso_` con la explicación detallada del workflow (n8n lo ignora al importar). Los cron de las skills salen del `schedule:` del frontmatter de cada `SKILL.md`: si cambias uno, sincroniza ambos. Las skills de proyecto (`content-topic-scan`, `funnel-daily-pulse`, `security-review`, `ai-cost-monitor`, `servers-weekly-review`, `spend-monthly-report`) viven en `projects/<slug>/skills/`; `run-skill.ps1` las encuentra igual que a las de los plugins.
 
 ## Importar a n8n
 

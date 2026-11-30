@@ -26,7 +26,8 @@ const repoSlug = (url) => /github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(
 
 /**
  * Repos donde el owner revisa y mergea: los del producto (no los de solo lectura) + el de
- * agentes. Salen de projects/<slug>/project.json (`productRepos[]` o `productRepoUrl`).
+ * agentes. Salen de projects/<slug>/project.json (`productRepos[]` o `productRepoUrl`). Un repo
+ * que declaran dos proyectos queda con el primero de la config: listado dos veces, duplicaría sus PRs.
  */
 export function reposInScope(cfg) {
   const repos = []
@@ -38,7 +39,7 @@ export function reposInScope(cfg) {
       : [{ url: bundle.productRepoUrl, key: "app" }]
     for (const r of list) {
       const slug = repoSlug(r.url)
-      if (slug) repos.push({ repo: slug, project: p.slug, team: p.teamKey, key: r.key })
+      if (slug && !repos.some((x) => x.repo.toLowerCase() === slug.toLowerCase())) repos.push({ repo: slug, project: p.slug, team: p.teamKey, key: r.key })
     }
   }
   if (cfg.agentsRepo) repos.push({ repo: cfg.agentsRepo, project: "agents", team: null, key: "agents" })

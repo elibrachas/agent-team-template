@@ -2,6 +2,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  aggregateCharges,
+  billingDays,
+  billingQueryWindow,
+  parseChargesJsonl,
+  BILLING_MAX_BYTES,
   cleanPath,
   errorSignature,
   isAllowedProjectId,
@@ -99,7 +104,7 @@ assert.ok(!redact("ana.perez@example.com").includes("example.com"));
 assert.ok(!redact("Bearer abcDEF1234567890xyz").includes("abcDEF"));
 assert.equal(redact("TypeError: Cannot read properties of undefined (reading 'id')"), "TypeError: Cannot read properties of undefined (reading 'id')");
 assert.equal(cleanPath("/api/auth/callback?code=SECRET123&state=x#frag"), "/api/auth/callback");
-assert.equal(cleanPath("/u/ana@example.com/cv"), "/u/[email]/cv");
+assert.equal(cleanPath("/u/ana@example.com/files"), "/u/[email]/files");
 
 // --- whitelist de salida ---
 {
@@ -174,6 +179,65 @@ assert.equal(cleanPath("/u/ana@example.com/cv"), "/u/[email]/cv");
   assert.equal(d.commit.sha, "0123456789");
   assert.equal(d.commit.message, "fix: algo");
   assert.deepEqual(pickDeploymentDetail(raw).crons, [{ path: "/api/cron/rescore", schedule: "0 6 * * *" }]);
+}
+
+// --- facturación: días, ventanas, JSONL y agregado ---
+{
+  const now = Date.parse("2026-10-30T12:00:00Z");
+  assert.deepEqual(billingDays({}, now), ["2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26", "2026-10-27", "2026-10-28", "2026-10-29"]);
+  assert.deepEqual(billingDays({ since: "2026-10-31", until: "2026-11-01" }, now), ["2026-10-31", "2026-11-01"], "cruza el mes");
+  assert.equal(billingDays({ since: "2026-10-01", until: "2026-10-31" }, now).length, 31);
+  assert.throws(() => billingDays({ since: "2026-09-01", until: "2026-10-31" }, now), /máximo es 31/);
+  assert.throws(() => billingDays({ since: "2026-10-05", until: "2026-10-01" }, now), /anterior/);
+  assert.throws(() => billingDays({ since: "2026-02-31" }, now), /since inválido/);
+  assert.throws(() => billingDays({ until: "ayer&teamId=otro" }, now), /until inválido/);
+  // El período del 25-oct termina el 26-oct a las 07:00 UTC: se pide del 26 al 27.
+  assert.deepEqual(billingQueryWindow("2026-10-25"), { from: "2026-10-26T00:00:00.000Z", to: "2026-10-27T00:00:00.000Z" });
+
+  const fine = parseChargesJsonl('{"a":1}\n\n{"a":2}\n');
+  assert.equal(fine.records.length, 2);
+  assert.equal(fine.truncated, false);
+  assert.equal(parseChargesJsonl('{"a":1}\n{"a":').truncated, true, "una línea cortada marca el día");
+  assert.equal(parseChargesJsonl("x".repeat(BILLING_MAX_BYTES)).truncated, true, "al borde del tope no es confiable");
+
+  const rec = (day, service, billed, effective, extra = {}) => ({
+    ChargePeriodStart: `${day}T07:00:00.000Z`,
+    ChargePeriodEnd: new Date(Date.parse(`${day}T07:00:00.000Z`) + 86400e3).toISOString(),
+    ChargeCategory: "Usage",
+    BilledCost: billed,
+    EffectiveCost: effective,
+    BillingCurrency: "USD",
+    ServiceName: service,
+    ServiceCategory: "Vercel Functions",
+    ConsumedQuantity: 2,
+    ConsumedUnit: "GB",
+    RegionName: "São Paulo, Brazil",
+    SkuId: "prod_secreto",
+    Tags: { ProjectId: OTHER, ProjectName: "proyecto-de-otro-producto" },
+    ...extra,
+  });
+  const s = aggregateCharges([
+    rec("2026-10-25", "Fast Origin Transfer", 0.4, 0.4),
+    rec("2026-10-25", "Fast Origin Transfer", 0.1, 0.1),
+    rec("2026-10-25", "Seats", 0, 0.65),
+    rec("2026-10-26", "Fast Origin Transfer", 0.2, 0.2),
+    rec("2026-10-26", "Sandbox", 0, 0),
+    rec("2026-10-26", "Otra moneda", 9, 9, { BillingCurrency: "eur" }),
+  ], Date.parse("2026-10-27T00:00:00Z"));
+  assert.deepEqual(s.totals, { records: 5, billedUsd: 0.7, effectiveUsd: 1.35 });
+  assert.deepEqual(s.days.map((d) => [d.day, d.billedUsd, d.effectiveUsd]), [["2026-10-25", 0.5, 1.15], ["2026-10-26", 0.2, 0.2]]);
+  assert.deepEqual(s.days[0].services.map((x) => x.service), ["Seats", "Fast Origin Transfer"], "por día y por servicio, lo más caro primero");
+  assert.equal(s.days[0].open, undefined, "el 25 ya cerró");
+  assert.equal(s.days[1].open, true, "el 26 termina el 27 a las 07:00 UTC: sigue abierto");
+  const many = aggregateCharges(Array.from({ length: 7 }, (_, n) => rec("2026-10-25", `Servicio ${n}`, n + 1, n + 1)), Date.parse("2026-10-30T00:00:00Z"));
+  assert.equal(many.days[0].services.length, 5, "por día, solo los 5 más caros");
+  assert.deepEqual(many.days[0].otherServices, { count: 2, billedUsd: 3, effectiveUsd: 3 }, "el resto va sumado");
+  assert.equal(many.services.length, 7, "en la ventana van todos");
+  assert.deepEqual([s.services[0].service, s.services[0].quantity, s.services[0].unit], ["Fast Origin Transfer", 6, "GB"]);
+  assert.equal(s.servicesWithoutCost, 1, "el servicio en cero se cuenta, no se lista");
+  assert.deepEqual(s.otherCurrencies, [{ currency: "EUR", records: 1, billedUsd: 9, effectiveUsd: 9 }], "otra moneda no se suma a los dólares");
+  const out = JSON.stringify(s);
+  for (const leak of ["proyecto-de-otro-producto", OTHER, "prod_secreto", "São Paulo"]) assert.ok(!out.includes(leak), `no puede salir ${leak}`);
 }
 
 // --- garantías estáticas de index.mjs: una sola salida a la red, solo GET, sin endpoints de secretos ---

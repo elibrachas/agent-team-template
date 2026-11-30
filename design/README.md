@@ -22,11 +22,19 @@ design/
 
 ## Ciclo de vida de un mockup
 
-1. **Daly diseña** — invocas `Daly: ...` en un issue de Linear → Daly crea `design/<slug>/<IssueId>-<slug-corto>/` con `brief.md` + `mockup.html` + `mockup-notes.md`. Si el pedido amerita ticket dedicado, crea también un issue `[Design]` linkeando la carpeta.
-2. **Tú revisas** — abres `mockup.html`, lees `brief.md` y decides: implementar / pedir iteración / descartar.
+1. **Daly diseña** — invocas `Daly: ...` en un issue de Linear → Daly crea `design/<slug>/<IssueId>-<slug-corto>/` con `brief.md` + `mockup.html` + `mockup-notes.md` en la copia viva del server y, al final, **publica esa carpeta en un PR** con `scripts/publish-design-output.ps1` (ver abajo). Su comentario en Linear trae el link del PR, así abres el mockup desde cualquier máquina. Si el pedido amerita ticket dedicado, crea también un issue `[Design]` linkeando la carpeta.
+2. **Tú revisas** — abres el mockup desde el PR, lees `brief.md` y decides: mergear / pedir iteración / descartar.
 3. **Cody implementa** — invocas `Cody: implementa el design de ACM-X` → Cody lee la carpeta como spec, hace los cambios en el repo del producto y abre el PR.
-4. **Cody archiva** — al abrir el PR con éxito, mueve `design/<slug>/<IssueId>-<slug-corto>/` → `design/<slug>/implemented/<IssueId>-<slug-corto>/`. **No commitea el repo de agentes**: el move queda como cambio sin commitear.
-5. **Tú commiteas** — en tu próximo commit del repo de agentes incluyes el rename de Cody.
+4. **Cody archiva** — al abrir el PR con éxito, mueve `design/<slug>/<IssueId>-<slug-corto>/` → `design/<slug>/implemented/<IssueId>-<slug-corto>/` en la copia viva y **publica ese archivado en otro PR del repo de agentes** con el mismo helper (`-Paths` el destino, `-RemovePaths` el origen).
+5. **Tú mergeas** — el PR de Daly (mockup nuevo) y el de Cody (archivado). Nadie commitea a mano la copia viva.
+
+## Cómo llega a Git (`scripts/publish-design-output.ps1`)
+
+Daly y Cody escriben en `design/` de la **copia viva del server**, que nadie commitea y puede tener cambios sin commitear de otros. Para que el output llegue a Git sin arrastrarlos, el helper arma un `git worktree` desechable sobre la rama principal, copia ahí SOLO los paths de `design/` indicados, commitea, pushea una rama y abre un PR. No toca el working tree, el HEAD ni el índice de la copia viva. La última línea de su salida es `PR: <url>`; si no pudo abrir el PR sale con error y el agente lo dice, en vez de dar un link que no abre.
+
+- **Daly (mockup nuevo)**: `-Paths design/<slug>/<IssueId>-<slug-corto> -Branch daly/<...> -Title "..." -AgentName Daly`.
+- **Cody (archivar)**: `-Paths design/<slug>/implemented/<...> -RemovePaths design/<slug>/<...> -Branch cody/archive-<...> -AgentName Cody`.
+- Solo publica paths bajo `design/` y nunca pushea a la rama base ni a la default, aunque se lo pidan.
 
 ## Casos especiales
 

@@ -19,9 +19,13 @@
       "env": { "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}" }
     },
     "playwright": {
-      "_comment_": "Playwright MCP oficial de Microsoft (@playwright/mcp). Browser real headless para QA exploratorio: navegar, click, snapshot accesible, screenshots, errores de consola/red. Requiere browsers instalados una vez: 'pnpm exec playwright install chromium' en el repo del producto. Flags según github.com/microsoft/playwright-mcp.",
+      "_comment_": "Playwright MCP oficial de Microsoft (@playwright/mcp). Browser real headless para QA exploratorio: navegar, click, snapshot accesible, screenshots, errores de consola/red. Versión FIJADA a propósito (no @latest): cada versión trae su Chromium, que se instala una vez como el usuario real con 'npx -y @playwright/mcp@0.0.83 install-browser chromium'; al subirla, reinstala el browser y corre 'node scripts/playwright-vercel-bypass/check.mjs selftest'. --init-page = bypass de Vercel Authentication para los previews de los proyectos que declaran previewBypassVar en project.json → vercel: manda x-vercel-protection-bypass SOLO a sus hosts de deployment, desde Node y sin seguir redirects (nunca a terceros ni al dominio propio). Las reglas (solo nombres) las exporta scripts/project.ps1; el secreto vive en .env.<slug> y cada variable se pasa abajo en env. Sin secreto, el preview sigue pidiendo el login. Detalle: docs/vercel-preview-bypass.md.",
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest", "--headless", "--isolated", "--browser", "chromium"]
+      "args": ["-y", "@playwright/mcp@0.0.83", "--headless", "--isolated", "--browser", "chromium", "--init-page", "scripts/playwright-vercel-bypass/init-page.cjs"],
+      "env": {
+        "PLAYWRIGHT_VERCEL_BYPASS_RULES": "${PLAYWRIGHT_VERCEL_BYPASS_RULES:-}",
+        "VERCEL_PREVIEW_BYPASS_ACME_APP": "${VERCEL_PREVIEW_BYPASS_ACME_APP:-}"
+      }
     },
     "vercel": {
       "_comment_": "Vercel READ-ONLY (scripts/mcp-vercel): deploys, build logs y errores de runtime, pineado a los proyectos de project.json → vercel (lo exporta scripts/project.ps1 como VERCEL_TEAM_ID / VERCEL_PROJECTS). Solo GET y salida redactada: el token (VERCEL_API_TOKEN, .env.server) es de todo el team, por eso nunca se usa por curl ni por el CLI. Logs de runtime: ~24 h de retención. Sin token o sin pin, cada tool responde 'fuente Vercel no configurada'. Requiere npm ci en scripts/mcp-vercel. Detalle: docs/vercel-readonly-source.md. Qualy lo usa en log-review (diario) y para el estado/build de los previews de los PRs.",

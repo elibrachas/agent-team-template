@@ -82,6 +82,8 @@ Cody: implementa ACM-23
 Cody: estima el alcance del [Proposal] de ACM-23
 ```
 > Necesita un issue de referencia. Crea la rama `cody/ACM-xx`, corre el gating local (typecheck, lint, tests), **abre un PR** y te comenta el link. **Tú revisas y mergeas**: Cody nunca mergea. Es el agente más pesado; si corre contra tu suscripción, comparte rate limits con tu uso interactivo.
+>
+> **Un pedido a la vez por issue**: si le vuelves a escribir mientras trabaja (por ejemplo `Cody: frena`), el segundo pedido espera a que termine el primero. Si le dejas varios, entran en el orden en que los escribiste y cada uno atiende su propio comentario, no el último del hilo. Igual no hace falta esperar para frenarlo: antes de cada push Cody relee el hilo y, si le pediste frenar o cambiaste el pedido, no pushea y te cuenta lo que tenía. Si un pedido se queda sin turno, el agente lo avisa en el issue. Vale para todos los agentes, cada uno por su lado.
 
 ### Qualy 🧪 — QA
 ```
@@ -89,13 +91,15 @@ Qualy: testea el preview del PR de ACM-23 y dime si rompe algo
 Qualy: smoke de los flujos clave de producción
 ```
 > No toca producción de forma destructiva (no completa pagos ni registros reales). Reporta ✅/❌/⚠️ con casos concretos. Una vez por semana corre `security-review`: aislamiento de datos entre cuentas en la base, authz de cada ruta, superficie sin sesión, secretos en el repo, accesos y dependencias; abre un `[QA-sec]` por hallazgo nuevo y nunca se loguea ni muta nada.
+>
+> Un **PASS visual** exige haber visto el render en mobile y desktop. Si el preview pide login y no está configurado el acceso ([`vercel-preview-bypass.md`](vercel-preview-bypass.md)), te lo dice y el review visual queda «sin verificar». Si el producto no tiene previews, la revisión visual va después del deploy: `Qualy: ACM-23 ya está desplegado; revísalo en el sitio` ([`deploy-sin-previews.md`](deploy-sin-previews.md)).
 
 ### Daly 🎨 — Diseño
 ```
 Daly: haz el mockup del estado vacío del dashboard cuando el usuario no tiene datos
 Daly: revisa el preview del PR de ACM-23 contra tu mockup
 ```
-> Deja `design/acme/ACM-X-<slug>/` con `mockup.html` (se abre con doble clic) + `brief.md` (spec para Cody). Nunca escribe en el repo del producto.
+> Deja `design/acme/ACM-X-<slug>/` con `mockup.html` (se abre con doble clic) + `brief.md` (spec para Cody) y lo publica en un **PR de este repo**: su comentario trae el link, así abres el mockup desde cualquier máquina. Nunca escribe en el repo del producto.
 
 ### Leda 📖 — Contenido del blog
 ```
@@ -146,6 +150,9 @@ No hace falta llamarlos: corren en horario fijo y dejan su resultado en Linear +
 | `signup-to-paid-tracker` | Numa 📊 | diario |
 | `funnel-monitor` | Numa 📊 | cada pocas horas |
 | `funnel-daily-pulse` | Numa 📊 | diario — un mensaje corto a Discord con las últimas 24 h contra el promedio de 7 días; no crea issue |
+| `ai-cost-monitor` | Numa 📊 | diario — costo de IA del producto y cierre del mes proyectado; issue solo si pasa un umbral |
+| `servers-weekly-review` | Numa 📊 | semanal — facturación del hosting y tamaño de las bases contra su plan |
+| `spend-monthly-report` | Numa 📊 | el día 1 — qué costó cada producto el mes que cerró, al lado de lo que cobró |
 | `greta-seo-weekly` (`seo-weekly-review`) | Greta 📈 | semanal |
 | `greta-aeo-weekly` (`aeo-weekly-review`) | Greta 📈 | semanal (otro día que SEO) |
 | `product-idea-scan` | Pico 🎯 | semanal |
@@ -173,11 +180,13 @@ El loop de roadmap (idea-scan, tech-debt-scan, progress-review, shipped-digest) 
 ### Flujo de diseño (Pico → Daly → Cody → Qualy)
 1. **Pico** propone (issue `[Proposal]`). Si toca UI, sugiere acompañarlo con un mockup de Daly.
 2. Tú: `Daly: haz el mockup de ACM-X`.
-3. **Daly** deja `mockup.html` + `brief.md` en `design/acme/ACM-X-<slug>/` y comenta.
+3. **Daly** deja `mockup.html` + `brief.md` en `design/acme/ACM-X-<slug>/`, los publica en un PR de este repo y comenta el link.
 4. Abres el mockup y, si te convence: `Cody: implementa el diseño de ACM-X`.
 5. **Cody** usa el brief de Daly como spec, **reutiliza componentes existentes** (no reinventa) y abre el PR.
 6. **Review visual obligatorio** en cambios de UI: `Qualy: testea el preview del PR de ACM-X`. Qualy abre el preview con un browser real (Playwright), toma screenshots en mobile y desktop y verifica que el render no esté roto. Complemento: `Daly: revisa el preview del PR de ACM-X contra tu mockup`.
 7. **Mergeas** si todo está en verde **y el review visual pasó**.
+
+Si el producto **no tiene previews**, los pasos 6 y 7 se invierten: mergeas, se despliega, y el review visual va en el sitio vivo, con vuelta atrás si algo se rompió ([`deploy-sin-previews.md`](deploy-sin-previews.md)).
 
 > Ningún agente dispara a otro automáticamente. **Tú eres el eslabón entre cada paso.**
 
@@ -213,6 +222,7 @@ El blog trabaja con un **banco de ideas** (collection `topics` del CMS) en vez d
 
 - **No uses `@`** para llamar a los agentes en Linear. Texto plano: `Numa: ...`.
 - Un comentario que empieza con `🤖` **no dispara nada** (es el guard anti-loop).
+- **Si un agente no contesta**, antes de mirar el webhook o n8n: (1) empareja cada pedido con su respuesta en el hilo completo, (2) mide el largo del prompt con `respond-linear.ps1 ... -DryRun` (Windows corta la línea de comando en 32.767 caracteres: un override largo deja mudo a ese agente en ese proyecto), y recién después mira el audit, n8n y el webhook.
 - **Re-disparar** = volver a comentar; no hay reintento automático.
 - Si los agentes corren contra una **suscripción** (OAuth), comparten rate limits con tu uso interactivo: si corres mucho en simultáneo, puede haber throttling. Escalona los crons pesados.
 - Si un día **ningún agente responde**, lo más probable es un logout del OAuth de la CLI en el server: el `core-auth-probe` lo detecta y crea un `[Alert]`.

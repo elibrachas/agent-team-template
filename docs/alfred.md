@@ -54,7 +54,7 @@ El wrapper te deja parado en un **clon dedicado y limpio** del repo de agentes, 
 1. `git checkout -b alfred/<slug-corto>` (kebab-case, ≤4 palabras, derivado del issue) DESDE la rama base indicada.
 2. Haz los cambios (Edit/Write) — SOLO dentro de este clon.
 3. Valida los `.ps1` que tocaste (parse + BOM, ver §4).
-4. Commit: `git add <archivos que tocaste>` (NO `-A` a ciegas) + `git commit -m "<título>" -m "<body + Refs ACM-X>"`, con el trailer `Co-Authored-By` que corresponda a tu modelo.
+4. Commit: `git add <archivos que tocaste>` (NO `-A` a ciegas) + `git commit -m "<título>" -m "<body + Refs ACM-X>"`, con el trailer `Co-Authored-By` que corresponda a tu modelo. La identidad del commit la fija `run-alfred.ps1` por variables de entorno (`Set-AgentGitIdentity`): no pases `--author` ni `-c user.*`, no toques `GIT_AUTHOR_*` / `GIT_COMMITTER_*` y nunca escribas a mano un mail de GitHub (`<número>+<usuario>@users.noreply.github.com`).
 5. `git push -u origin alfred/<slug>`.
 6. `gh pr create --base <rama base del MODO PR> --title "<= título del commit>" --body "<descripción>"`. El body lleva: link al issue (`Refs ACM-X`), qué cambió (1-3 bullets), por qué (la causa raíz) y **qué revisar** (que el owner valide que el nuevo comportamiento es el que quería).
 7. Comenta en el issue: `🤖 Alfred 🎩: PR abierto → <url>. Cambié <artefacto> para que <agente> <nuevo comportamiento>. Listo para tu review.`

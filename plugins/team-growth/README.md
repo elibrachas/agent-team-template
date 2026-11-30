@@ -24,6 +24,8 @@ Ideas de skills para sumar según tu proyecto (no incluidas): `ads-daily-brief`,
 | `aeo.mcp.json` | `scripts/run-greta-aeo.ps1` | supabase, linear, ga4 (+ WebSearch built-in) |
 | `qa.mcp.json` | Qualy 🧪 (`mcpVariants.qa`) | linear, supabase, playwright, vercel (read-only) |
 | `design.mcp.json` | Daly (`mcpVariants.design`) | linear, supabase, playwright |
+| `servers.mcp.json` | skill `servers-weekly-review` (`mcpVariants.servers`) | supabase, linear, vercel con facturación |
+| `spend.mcp.json` | skill `spend-monthly-report` (`mcpVariants.spend`) | supabase, linear, vercel con facturación, stripe, google-ads |
 
 Todos usan solo `${ENV_VAR}` (con `${ENV_VAR:-}` donde el server sabe degradar a "fuente no configurada"); los valores viven en `.env.server` + `.env.<slug>`. Un proyecto puede apuntar a sus propias variantes vía `project.json → mcpVariants`. Los wrappers propios en Node (`scripts/mcp-*`) piden `npm ci` en su carpeta una vez por máquina, y los que leen datos de producción son **read-only por diseño** (solo GET o una sola sentencia de lectura, salida redactada): el agente nunca recibe un token con el que pueda escribir.
 

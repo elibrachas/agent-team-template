@@ -20,7 +20,8 @@ Mapa de la documentación del template. El [README raíz](../README.md) es el pu
 
 | Doc | Para qué |
 |---|---|
-| [`vercel-readonly-source.md`](vercel-readonly-source.md) | Deploys, build logs y errores de runtime de Vercel por un MCP propio que solo hace GET, con pin de proyectos por `project.json → vercel`. |
+| [`vercel-readonly-source.md`](vercel-readonly-source.md) | Deploys, build logs, errores de runtime y facturación de Vercel por un MCP propio que solo hace GET, con pin de proyectos por `project.json → vercel`. |
+| [`vercel-preview-bypass.md`](vercel-preview-bypass.md) | Que Qualy abra los previews protegidos: un secreto por proyecto que solo viaja a los hosts de preview. Modelo de seguridad, alta y rotación. |
 | [`mysql-readonly-source.md`](mysql-readonly-source.md) | Bases de producto que no son Supabase: MCP MySQL con usuario de GRANT por columna, sesión read-only y guard de SQL. |
 | [`google-ads-readonly-source.md`](google-ads-readonly-source.md) | Gasto, clics y conversiones de Google Ads por el MCP oficial, con rol de solo lectura en la cuenta. CAC y ROAS. |
 
@@ -29,6 +30,7 @@ Mapa de la documentación del template. El [README raíz](../README.md) es el pu
 | Doc | Para qué |
 |---|---|
 | [`product-roadmap-loop.md`](product-roadmap-loop.md) | Loop semanal de mejora continua: agentes que generan propuestas y Capi que prioriza en `roadmap.md`. |
+| [`deploy-sin-previews.md`](deploy-sin-previews.md) | Productos en un servidor propio: el camino de un PR cuando no hay preview y mergear no despliega, qué declarar en los overrides y la lista para una mudanza. |
 | [`alfred.md`](alfred.md) | Método de **Alfred** 🎩, el meta-agente que mejora a los otros agentes con PRs a este repo. |
 
 ## Reservados (vacíos)

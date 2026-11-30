@@ -256,6 +256,137 @@ export function errorSignature(row = {}) {
   return { level: pick.level, message, key };
 }
 
+// --- Facturación (GET /v1/billing/charges, FOCUS v1.3 en JSONL) ---------------------------------
+// Un "día de facturación" es el ChargePeriodStart de sus registros: Vercel corta a medianoche de
+// Pacífico (07:00 o 08:00 UTC), así que la fecha UTC del inicio es la de ese día. El endpoint
+// devuelve el período que TERMINA dentro de [from, to): el día D sale de pedir D+1 a D+2 (medido:
+// con from = día 26 y to = día 27 vuelve el período del 25).
+export const BILLING_MAX_DAYS = 31;
+// La API corta las respuestas de más de 4 MB. Una respuesta cerca de ese tamaño no es confiable.
+export const BILLING_MAX_BYTES = 4 * 1024 * 1024;
+const BILLING_TOP_SERVICES = 5; // por día: el resto va sumado, el detalle completo está en `services`.
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 86400e3;
+const dayStr = (ms) => new Date(ms).toISOString().slice(0, 10);
+const round4 = (n) => Math.round(n * 10000) / 10000;
+
+function parseBillingDay(input, label) {
+  const s = String(input).trim();
+  const ms = DAY_RE.test(s) ? Date.parse(`${s}T00:00:00.000Z`) : NaN;
+  if (!Number.isFinite(ms) || dayStr(ms) !== s) throw new Error(`${label} inválido: '${s.slice(0, 20)}' (usa una fecha YYYY-MM-DD)`);
+  return ms;
+}
+
+// Días a pedir. `until` es inclusivo; sin argumentos, los 7 días hasta ayer (UTC).
+export function billingDays({ since, until } = {}, now = Date.now()) {
+  const yesterday = Date.parse(`${dayStr(now - DAY_MS)}T00:00:00.000Z`);
+  const end = until ? parseBillingDay(until, "until") : yesterday;
+  const start = since ? parseBillingDay(since, "since") : end - 6 * DAY_MS;
+  if (start > end) throw new Error("ventana inválida: 'since' tiene que ser anterior o igual a 'until'.");
+  const count = Math.round((end - start) / DAY_MS) + 1;
+  if (count > BILLING_MAX_DAYS) throw new Error(`ventana de ${count} días: el máximo es ${BILLING_MAX_DAYS}. Pide un mes por vez.`);
+  return Array.from({ length: count }, (_, i) => dayStr(start + i * DAY_MS));
+}
+
+// Ventana de la consulta para un día de facturación.
+export function billingQueryWindow(day) {
+  const ms = parseBillingDay(day, "día");
+  return { from: new Date(ms + DAY_MS).toISOString(), to: new Date(ms + 2 * DAY_MS).toISOString() };
+}
+
+// Una línea que no parsea, o una respuesta al borde del tope, significa que el día puede estar cortado.
+export function parseChargesJsonl(text) {
+  const s = String(text ?? "");
+  const records = [];
+  let badLines = 0;
+  for (const line of s.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { records.push(JSON.parse(line)); } catch { badLines++; }
+  }
+  const bytes = Buffer.byteLength(s);
+  return { records, bytes, truncated: badLines > 0 || bytes >= BILLING_MAX_BYTES * 0.99 };
+}
+
+function addCost(target, billed, effective) {
+  target.billedUsd += billed;
+  target.effectiveUsd += effective;
+  target.records += 1;
+}
+const costRow = (extra = {}) => ({ ...extra, billedUsd: 0, effectiveUsd: 0, records: 0 });
+const costOut = ({ billedUsd, effectiveUsd, ...rest }) => ({ ...rest, billedUsd: round4(billedUsd), effectiveUsd: round4(effectiveUsd) });
+const byCostDesc = (a, b) => b.effectiveUsd - a.effectiveUsd || b.billedUsd - a.billedUsd;
+
+// Totales por día y por servicio. De cada registro se leen SOLO fecha, costo, moneda, categoría,
+// servicio y cantidad: los Tags (proyecto), la región y el SKU no salen, porque esta fuente es de
+// todo el team y el pin de proyectos no la acota. Un servicio en cero no se lista, se cuenta. Un
+// día que todavía no terminó sale con open: true (Vercel ya trae el día en curso y el siguiente con
+// el prorrateo del plan), y proyectar con él da de menos.
+export function aggregateCharges(records = [], now = Date.now()) {
+  const days = new Map();
+  const services = new Map();
+  const charges = new Map();
+  const otherCurrencies = new Map();
+  const total = costRow();
+  for (const r of records) {
+    const billed = Number(r?.BilledCost) || 0;
+    const effective = Number(r?.EffectiveCost) || 0;
+    const currency = String(r?.BillingCurrency ?? "USD").toUpperCase();
+    if (currency !== "USD") {
+      if (!otherCurrencies.has(currency)) otherCurrencies.set(currency, costRow({ currency: clip(redact(currency), 8) }));
+      addCost(otherCurrencies.get(currency), billed, effective);
+      continue;
+    }
+    const start = Date.parse(r?.ChargePeriodStart);
+    const day = Number.isFinite(start) ? dayStr(start) : "sin fecha";
+    const name = clip(redact(r?.ServiceName ?? "sin nombre"), 80);
+    const category = clip(redact(r?.ServiceCategory ?? "sin categoría"), 80);
+    addCost(total, billed, effective);
+    if (!days.has(day)) days.set(day, { ...costRow({ day }), services: new Map(), open: false });
+    const d = days.get(day);
+    addCost(d, billed, effective);
+    if (Date.parse(r?.ChargePeriodEnd) > now) d.open = true;
+    if (!d.services.has(name)) d.services.set(name, costRow({ service: name }));
+    addCost(d.services.get(name), billed, effective);
+    if (!services.has(name)) services.set(name, { ...costRow({ service: name, category }), quantity: 0, unit: r?.ConsumedUnit, mixedUnits: false });
+    const s = services.get(name);
+    addCost(s, billed, effective);
+    s.quantity += Number(r?.ConsumedQuantity) || 0;
+    if (r?.ConsumedUnit !== s.unit) s.mixedUnits = true;
+    const kind = clip(redact(r?.ChargeCategory ?? "sin categoría"), 40);
+    if (!charges.has(kind)) charges.set(kind, costRow({ chargeCategory: kind }));
+    addCost(charges.get(kind), billed, effective);
+  }
+  const hasCost = (x) => x.billedUsd !== 0 || x.effectiveUsd !== 0;
+  const outDays = [...days.values()]
+    .sort((a, b) => (a.day < b.day ? -1 : 1))
+    .map((d) => {
+      const list = [...d.services.values()].filter(hasCost).sort(byCostDesc);
+      const rest = list.slice(BILLING_TOP_SERVICES);
+      return compact({
+        day: d.day,
+        open: d.open || undefined,
+        billedUsd: round4(d.billedUsd),
+        effectiveUsd: round4(d.effectiveUsd),
+        records: d.records,
+        services: list.slice(0, BILLING_TOP_SERVICES).map(({ records: _r, ...x }) => costOut(x)),
+        otherServices: rest.length
+          ? { count: rest.length, billedUsd: round4(rest.reduce((n, x) => n + x.billedUsd, 0)), effectiveUsd: round4(rest.reduce((n, x) => n + x.effectiveUsd, 0)) }
+          : undefined,
+      });
+    });
+  const allServices = [...services.values()];
+  return {
+    totals: costOut(total),
+    days: outDays,
+    services: allServices.filter(hasCost).sort(byCostDesc).map(({ records: _r, quantity, unit, mixedUnits, ...x }) =>
+      compact({ ...costOut(x), quantity: mixedUnits ? undefined : round4(quantity), unit: mixedUnits ? undefined : clip(redact(unit ?? ""), 30) })
+    ),
+    servicesWithoutCost: allServices.filter((x) => !hasCost(x)).length,
+    chargeCategories: [...charges.values()].sort(byCostDesc).map(costOut),
+    otherCurrencies: [...otherCurrencies.values()].map(costOut),
+  };
+}
+
 // Línea de build log (GET /v3/deployments/{id}/events).
 export function pickBuildLine(ev = {}, maxMsg = 600) {
   return compact({ t: iso(ev.created || ev.date), type: ev.type, text: clip(redact(ev.text ?? ev.payload?.text ?? ""), maxMsg) });

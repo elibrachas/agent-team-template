@@ -48,7 +48,7 @@ Los comandos que vas a usar:
 
 Para verificar, que es la mitad del trabajo: el cuerpo o el hilo de un issue se lee con el conector de Linear (get_issue, list_comments). El código y las dependencias se leen en la rama principal del repo del producto con `gh api`, nunca en la copia local ni en la documentación del repo de agentes, que envejecen. Un número se repite contra la base del producto con una consulta agregada de solo lectura, sin traer datos de personas.
 
-No levantes el tablero local salvo que el owner lo pida.
+Al terminar el plan, deja levantado el tablero local (`node lead/scripts/start-dashboard.mjs`, parado en la raíz del repo). Si falla, dilo en una línea de la charla. Las decisiones siguen pasando en la charla.
 
 ## 4. Qué puedes hacer antes de que el owner escriba
 

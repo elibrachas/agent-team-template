@@ -18,12 +18,15 @@
   "productUrl": "https://acme.example",
   "$comment_productionDomain": "Opcional: dominio canónico de producción, con www si el apex redirige (un redirect puede perder el header Authorization). Ningún script lo lee: es la referencia para skills y overrides que arman URLs públicas.",
   "productionDomain": "https://www.acme.example",
+  "$comment_liveDomains": "Opcional: hosts (sin https://) que los crons de SEO y AEO de Greta pueden leer en vivo con WebFetch, acotado a esos dominios y a ninguno más. Úsalo cuando el repo o la base no alcanzan para saber qué está publicado (p. ej. mergear no despliega, o el blog se lee por su API pública). Vacío = sin WebFetch. Detalle: docs/deploy-sin-previews.md.",
+  "liveDomains": [],
   "productStack": "TODO(acme): describe tu stack. Ejemplo: Next.js (App Router) + TypeScript + Tailwind + Supabase (Postgres + RLS) + CMS headless (p. ej. Payload) + Stripe. Package manager: pnpm. Deploy: Vercel.",
   "vercel": {
-    "$comment": "Opcional: pin del MCP read-only de Vercel (scripts/mcp-vercel). Son los ÚNICOS proyectos de Vercel que un agente de Acme puede leer (deploys, build logs, errores de runtime). Los exporta scripts/project.ps1 (Set-ProjectVercelEnv) como VERCEL_TEAM_ID / VERCEL_PROJECTS. Son ids, no secretos: van versionados. El token (VERCEL_API_TOKEN) vive en .env.server. Bórralo si el producto no está en Vercel. Detalle: docs/vercel-readonly-source.md.",
+    "$comment": "Opcional: pin del MCP read-only de Vercel (scripts/mcp-vercel). Son los ÚNICOS proyectos de Vercel que un agente de Acme puede leer (deploys, build logs, errores de runtime). Los exporta scripts/project.ps1 (Set-ProjectVercelEnv) como VERCEL_TEAM_ID / VERCEL_PROJECTS. Son ids, no secretos: van versionados. El token (VERCEL_API_TOKEN) vive en .env.server. Bórralo si el producto no está en Vercel. Detalle: docs/vercel-readonly-source.md. teamSlug + previewBypassVar son opcionales: el NOMBRE (no el valor) de la variable con el secreto de Protection Bypass, para que el Playwright de Qualy abra los previews protegidos (docs/vercel-preview-bypass.md).",
     "teamId": "{{VERCEL_TEAM_ID}}",
+    "teamSlug": "your-team",
     "projects": [
-      { "key": "app", "id": "{{VERCEL_PROJECT_ID_APP}}", "name": "TODO(acme): nombre del proyecto en Vercel", "role": "TODO(acme): qué sirve (p. ej. app.acme.example — la app + sus crons)" }
+      { "key": "app", "id": "{{VERCEL_PROJECT_ID_APP}}", "name": "acme-app", "previewBypassVar": "VERCEL_PREVIEW_BYPASS_ACME_APP", "role": "TODO(acme): qué sirve (p. ej. app.acme.example — la app + sus crons)" }
     ]
   },
   "dbTunnel": {
@@ -40,7 +43,9 @@
     "qa": "plugins\\team-growth\\qa.mcp.json",
     "design": "plugins\\team-growth\\design.mcp.json",
     "seo": "plugins\\team-growth\\seo.mcp.json",
-    "aeo": "plugins\\team-growth\\aeo.mcp.json"
+    "aeo": "plugins\\team-growth\\aeo.mcp.json",
+    "servers": "plugins\\team-growth\\servers.mcp.json",
+    "spend": "plugins\\team-growth\\spend.mcp.json"
   },
   "payload": {
     "$comment": "Opcional: contrato del CMS del blog (Payload) para el pipeline de Leda. scripts/leda-helpers.ps1 lee topics / guides (y, si las declaras, agentFieldPrefix / publishedByAgentValue / imageStyleField); las skills de contenido leen baseUrl / adminUrl / localized / defaultAuthorId. Sin agentFieldPrefix el helper usa el contrato leda* (ledaStatus / ledaPublishAt / ledaProcessedAt / ledaImageStyle, estado final published_by_leda), que es el que asumen las skills de plugins/team-shared; si tu CMS usa los campos neutrales agent*, agrega \"agentFieldPrefix\": \"agent\", \"publishedByAgentValue\": \"published_by_agent\" e \"imageStyleField\": \"agentImageStyle\" (null = el CMS no tiene campo de estilo de imagen) y adapta las skills a esos nombres. topics=true = existe la collection 'topics' (el banco de ideas); en false, las acciones de topics fallan claro. guides=true = los posts tienen guías y satélites (isPillar / pillar). defaultAuthorId = id NUMÉRICO del usuario del CMS que firma los posts (null = no se manda authors). La URL que usa el helper sale de PAYLOAD_BASE_URL en .env.acme; baseUrl es la referencia para las skills. Bórralo si Leda no publica en un blog.",

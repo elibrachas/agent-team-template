@@ -30,7 +30,7 @@
  */
 
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 // ---------------------------------------------------------------------------
@@ -273,7 +273,18 @@ const OP = resolveOp()
 function resolveAge() {
   const candidates = ["age"]
   if (process.platform === "win32" && process.env.LOCALAPPDATA) {
-    candidates.push(`${process.env.LOCALAPPDATA}\\Microsoft\\WinGet\\Links\\age.exe`)
+    const winget = `${process.env.LOCALAPPDATA}\\Microsoft\\WinGet`
+    candidates.push(`${winget}\\Links\\age.exe`)
+    // Sin link en Links, winget suma la carpeta del paquete al PATH del usuario, y un proceso que
+    // ya estaba abierto (VS Code, la app de Claude) no la ve hasta reiniciarse. Se busca ahí también
+    // (Packages\FiloSottile.age_…\age\age.exe).
+    try {
+      for (const dir of readdirSync(`${winget}\\Packages`).filter((name) => name.startsWith("FiloSottile.age_"))) {
+        candidates.push(`${winget}\\Packages\\${dir}\\age\\age.exe`, `${winget}\\Packages\\${dir}\\age.exe`)
+      }
+    } catch {
+      // Sin carpeta de paquetes de winget: quedan los candidatos de arriba.
+    }
   }
   for (const bin of candidates) {
     const r = spawnSync(bin, ["--version"], { encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"] })

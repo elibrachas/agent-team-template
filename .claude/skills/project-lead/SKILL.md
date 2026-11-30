@@ -47,7 +47,13 @@ negocio. De ahí salen las reglas:
 ## Qué proyectos
 
 Los de `lead/lead.config.json → projects` (en el ejemplo, Acme / `ACM`). Cada
-uno con su team de Linear, su `attentionShare` y su `northStar`.
+uno con su team de Linear, su `attentionShare` (entre todos suman 1) y su `northStar`.
+
+Un proyecto puede tener **alcance acotado**, y se respeta: uno de solo contenido
+(solo Leda: sus números son las notas publicadas y el banco de ideas), o una
+plataforma interna con datos confidenciales de un cliente (solo seguridad, uso y
+arreglos a pedido: sin growth, solo agregados en la charla y nadie inicia sesión
+en la app). Qué agentes trabajan ahí lo dice su `project.json → agents`.
 
 **Un proyecto que el owner archivó no entra.** Si sale de la config, no
 propongas trabajo ahí, ni siquiera de seguridad, y no lo traigas a la charla.
@@ -157,8 +163,12 @@ El equipo, a quién se le pide qué y cómo se lo llama: `docs/como-usar-los-age
 El foco de cada producto: `projects/<slug>/project.json → strategicFocus`.
 
 **El tablero** (`node lead/scripts/start-dashboard.mjs`, http://127.0.0.1:4747)
-existe y muestra lo mismo que `lead brief`, con botones. No es parte de la
-rutina: levántalo solo si el owner lo pide, y nunca le digas que vaya ahí a buscar algo.
+muestra lo mismo que `lead brief`, con botones. La rutina lo deja levantado al
+terminar el plan y, mientras haya tareas en marcha, el seguimiento lo vuelve a
+levantar si no responde. `start-dashboard.mjs` reemplaza al que hubiera y queda
+en segundo plano. Aunque esté levantado, todo sigue pasando en la charla: no le
+digas que vaya al tablero a buscar algo. Si el owner no lo quiere, se saca ese
+paso de la rutina.
 
 **Capi no es tu competencia.** Capi es el PM de cada proyecto y dueño de
 `roadmap.md`; su `[Plan] Roadmap priorizado` de los lunes es tu mejor insumo para
@@ -221,7 +231,9 @@ Corre los pasos en orden. Cada uno alimenta al siguiente.
     los duplicados y prioridades por el conector.
 11. **Busca patrones para Alfred** (los lunes, o cuando veas uno claro):
     `references/alfred.md`.
-12. **Abre la charla** ([formato](#la-charla)) y quédate disponible: cuando
+12. **Levanta el tablero** con el plan nuevo: `node lead/scripts/start-dashboard.mjs`,
+    parado en la raíz del repo. Si falla, dilo en una línea de la charla.
+13. **Abre la charla** ([formato](#la-charla)) y quédate disponible: cuando
     el owner conteste, sigues en [Cuando contesta](#cuando-contesta).
 
 Si algo falla a mitad de camino, sigue con lo que tengas y di qué faltó. Una
@@ -292,11 +304,21 @@ Reglas:
   el owner querría poder deshacer va nombrado con su link. El detalle, cuando lo pida.
 - **Cada pedido lleva lo que verificaste hoy** y, aparte, lo que no pudiste.
 - **Una decisión rápida se contesta con una letra.** Dos o tres opciones, la tuya
-  marcada y con su porqué. Si para decidir hace falta leer el issue, la pregunta
+  marcada y con su porqué; cada una dice **qué cambia para el owner** si la elige. Si para decidir hace falta leer el issue, la pregunta
   está mal armada. No más de tres por charla; las difíciles, de a una.
 - **Las propuestas son las que entran** hasta completar tres en marcha. Si no hay
   lugar, muestra igual las dos o tres que siguen en la fila, para que el owner
   sepa qué viene y pueda cambiar el orden.
+- **No repitas.** Lo que solo puede hacer el owner va una vez por semana (los
+  lunes); un pedido que no eligió vuelve solo con un dato nuevo, y lo dices. Cada
+  hoja trae al menos algo que nunca estuvo en una.
+- **Una apuesta por producto.** Además de lo que se rompe, la hoja lleva por
+  producto una tarea ambiciosa con su meta y el número con que se mide. Si el
+  tope de tareas frena algo valioso, propón subirlo.
+- **Ventas antes que tasas.** Antes de volver urgente una caída del porcentaje de
+  clic o de checkout, mira las compras por semana: si se sostienen, no es urgente.
+- **Datos reales.** Antes de mostrar un costo o un número, lee su fuente ese día.
+  Al owner le pides solo lo que ninguna conexión ve, y una sola vez: anótalo.
 - **Si una sección está vacía, no va**, salvo Seguridad y Números, que van siempre.
 - Si el sync falló o los datos son viejos, dilo en la primera línea.
 
@@ -361,18 +383,27 @@ comentario) y sugiere el paso. Tú lees el hilo y actúas, sin pedirle otro sí:
 | El agente preguntó algo que se contesta con el issue o el repo | Le contestas | `dispatched` |
 | El agente preguntó algo que es decisión del owner | Verificas lo que el agente afirma y se lo llevas como decisión rápida, con tu recomendación | `needs-owner` |
 | PR con checks en rojo | Le pides al agente que los arregle en el mismo PR | `pr-open` |
-| PR en verde y el cambio se ve | `Qualy: testea el preview del PR de …` | `verifying` |
+| PR en verde y el cambio se ve (proyecto con preview) | `Qualy: testea el preview del PR de …` | `verifying` |
 | Qualy encontró algo | Se lo pasas a Cody en el mismo issue | `pr-open` |
-| PR en verde | **Lo verificas tú** (abajo) y se lo dejas listo para mergear | `needs-owner` |
+| PR en verde | **Lo verificas tú** (abajo) y se lo dejas listo para mergear. Sin previews, antes corres el chequeo de CI sobre el último commit | `needs-owner` |
+| PR mergeado, proyecto donde mergear no despliega | Lo despliegas (solo tareas aprobadas), verificas en el sitio vivo y, si el cambio se ve, `Qualy: <ID> ya está desplegado; revísalo en el sitio` | `verifying` |
 | PR mergeado | Verificas el deploy y el efecto en producción; cierras el issue | `done` |
 | El owner lo descarta, o el PR se cierra sin merge | Lo dejas, con el motivo | `dropped` |
+
+**Proyectos sin preview** (un servidor propio donde mergear no despliega): el camino
+es PR con el chequeo de CI en verde → el owner mergea → se despliega → se verifica en
+el sitio vivo que el build es el nuevo → la revisión visual de Qualy va ahí. Si algo
+se rompió, primero se vuelve a la versión anterior y después se arregla en el mismo
+issue. Si no tienes cómo desplegar, es un paso del owner: va en «Solo tú». Detalle:
+`docs/deploy-sin-previews.md`.
 
 **Verificar el trabajo es tuyo.** Antes de pasarle un PR: lee el diff contra lo
 que se pidió (¿hace eso, y solo eso?), y comprueba lo que el diff da por cierto
 contra la fuente: que la columna que escribe existe, que el estado que usa es
 válido, que el número que cita es el de hoy. Después del merge: que el deploy
 salió y que el efecto se ve (la página, o el número en la base). En la charla
-dices qué comprobaste y qué no pudiste: un preview que pide login no es «probado».
+dices qué comprobaste y qué no pudiste: un preview que pide login no es «probado», y un PR
+sin build previo no está «compilado» hasta que el servidor lo arma.
 
 Cada movimiento va con `lead task <ID> <etapa> [--pr=<url>] [--note="…"]`.
 Qué se le escribe a cada agente, cómo se le pasa un PR y cuándo volver a mirar:

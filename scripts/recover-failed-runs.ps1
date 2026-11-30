@@ -53,8 +53,10 @@ $rawErr = @($all | Where-Object { $_.is_error -and ($IncludeTimeouts -or -not $_
 # corrida POSTERIOR tuvo éxito (ya la recuperaste, o el cron volvió a correr y anduvo), se excluye
 # → la recuperación es RESUMIBLE/idempotente: re-correr no re-hace lo ya recuperado. (Esto también
 # colapsa duplicados del mismo día, ej. pm-weekly-digest disparado 2x.) ts en formato sortable.
+# respond-linear deja además el comment_id: se agrupa también por comentario, así una
+# corrida buena de OTRO pedido del mismo agente e issue no tapa a uno que falló o se quedó sin turno.
 $failed = @($all |
-  Group-Object { "$($_.wrapper)|$($_.project)|$($_.name)" } |
+  Group-Object { "$($_.wrapper)|$($_.project)|$($_.name)|$($_.comment_id)" } |
   ForEach-Object { $_.Group | Sort-Object { $_.ts } | Select-Object -Last 1 } |
   Where-Object { $_.is_error -and ($IncludeTimeouts -or -not $_.timed_out) } |
   Sort-Object { $_.ts })
@@ -71,7 +73,10 @@ function Resolve-Rerun {
       # name = "<agente>/<IssueId>"; el team se deriva del prefijo del IssueId dentro del wrapper.
       $parts = $nm -split '/', 2
       if ($parts.Count -eq 2 -and $parts[1]) {
-        return [pscustomobject]@{ Class = 'listener'; Exe = 'scripts\respond-linear.ps1'; Args = @('-IssueId', $parts[1], '-AgentName', $parts[0]); Note = '' }
+        # Con comment_id, re-corre ESE pedido (respond-linear lo busca por id), no el último del hilo.
+        $rargs = @('-IssueId', $parts[1], '-AgentName', $parts[0])
+        if ($Entry.comment_id) { $rargs += @('-CommentId', [string]$Entry.comment_id) }
+        return [pscustomobject]@{ Class = 'listener'; Exe = 'scripts\respond-linear.ps1'; Args = $rargs; Note = '' }
       }
       return [pscustomobject]@{ Class = 'listener'; Exe = $null; Args = @(); Note = "name inesperado '$nm' (se esperaba agente/IssueId)" }
     }

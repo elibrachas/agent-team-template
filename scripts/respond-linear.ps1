@@ -13,7 +13,8 @@
 param(
   [Parameter(Mandatory = $true)][string]$IssueId,
   [Parameter(Mandatory = $true)][string]$AgentName,
-  [string]$CommentBody = "",  # opcional, legacy; el agente lee el hilo vía MCP, no lo necesita
+  [string]$CommentBody = "",  # opcional: si viene, es el pedido de esta corrida; si no (hoy el listener no lo pasa), se busca en Linear al arrancar
+  [string]$CommentId = "",    # opcional: atender ese comentario puntual (lo pasa recover-failed-runs al re-correr un pedido salteado)
   [string]$TeamId = "",       # UUID del team que manda el webhook de Linear — resuelve el proyecto (gana sobre -Project)
   [string]$Project = "",      # slug explícito (runs manuales); si faltan los dos, default acme con warning
   [switch]$DryRun             # muestra la config resuelta sin llamar a claude
@@ -148,20 +149,12 @@ if ($agent.Name -eq 'Alfred') {
   exit $LASTEXITCODE
 }
 
-# Identidad de commits para los agentes que escriben código (Cody / writes-code).
-# Vercel (y otros hostings) autorizan el deploy según el AUTHOR del commit, que resuelve a
-# un GitHub login por EMAIL: si el email mapea a una cuenta SIN permiso en el team del
-# hosting, el deploy falla. Fijamos author+committer por env (GIT_AUTHOR_*/GIT_COMMITTER_*
-# ganan sobre cualquier git config local/global del repo del producto, incluso un
-# `-c user.email`), así NUNCA puede regresar al email equivocado si el config local del
-# server driftea. El name conserva la atribución del agente ("Cody (Acme agent)"); el name
-# no influye en el mapeo (solo el email). Si algún proyecto vive bajo OTRA cuenta de
-# GitHub, vuelve este email per-proyecto vía projects\<slug>\project.json.
+# Identidad de commits para los agentes que escriben código (Cody / writes-code): la fija el
+# wrapper por variables de entorno, nunca el modelo (el hosting puede bloquear el preview si el autor
+# es otra cuenta de GitHub). El porqué completo y el email están en Set-AgentGitIdentity (project.ps1).
+# El nombre conserva la atribución del agente ("Cody (Acme agent)").
 if ($agent.OperatingMode -eq 'writes-code') {
-  $env:GIT_AUTHOR_NAME     = "$($agent.Name) ($($projectObj.name) agent)"
-  $env:GIT_AUTHOR_EMAIL    = 'owner@example.com'   # TODO(acme): el email de la cuenta de GitHub CON permiso de deploy
-  $env:GIT_COMMITTER_NAME  = $env:GIT_AUTHOR_NAME
-  $env:GIT_COMMITTER_EMAIL = $env:GIT_AUTHOR_EMAIL
+  Set-AgentGitIdentity -Name "$($agent.Name) ($($projectObj.name) agent)"
 }
 
 # Presupuesto: backstop profundo, NO el guard principal (corre contra una suscripción
@@ -197,6 +190,33 @@ $workStatusClause = @"
   - Mueves SOLO el estado (este avance); NUNCA toques label, asignación ni prioridad.
 "@
 
+# El comentario que disparó ESTA corrida. Se resuelve aquí, al arrancar y ANTES de esperar
+# turno (más abajo): si llegan dos pedidos mientras corre otro, cada corrida atiende el suyo y no los
+# dos el último. Gana -CommentBody si el listener lo pasa (hoy no lo pasa). Si Linear no responde, el
+# prompt vuelve al texto de antes («el más reciente») y queda un aviso en el log. Detalle en
+# Resolve-AgentTriggerComment (project.ps1).
+$trigger = Resolve-AgentTriggerComment -IssueId $IssueId -AgentName $agent.Name -CommentBody $CommentBody -CommentId $CommentId
+$agentPrefix = "$($agent.Name):"
+if ($trigger.Body) {
+  $triggerWhen = if ($trigger.CreatedAt) { $trigger.CreatedAt.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') } else { $null }
+  $triggerRef = if ($trigger.Id) { "el de id $($trigger.Id) (createdAt $triggerWhen)" } else { 'el que te pasó el listener, copiado abajo' }
+  # Tope al texto que va al prompt: el comentario completo siempre está en Linear.
+  $triggerText = $trigger.Body.Trim()
+  if ($triggerText.Length -gt 4000) { $triggerText = $triggerText.Substring(0, 4000) + "`n[... recortado: el resto está en el comentario de Linear]" }
+  $triggerClause = @"
+- El comentario que te invocó es $triggerRef. Dice:
+<<<
+$triggerText
+>>>
+  Atiende ESE pedido. Lee el issue y todo el hilo con el MCP de Linear para tener contexto. Los comentarios posteriores léelos como contexto: si alguno pide frenar o cambia este pedido, hazle caso (si escribes código, es la regla de releer el hilo antes de cada push). Fuera de eso, un pedido '$agentPrefix' más nuevo tiene su propia corrida, que arranca cuando termine esta: no lo atiendas aquí.
+"@
+  $triggerStep = "2. Lee el thread del issue con mcp__linear__list_comments y ubica el comentario que te invocó: $triggerRef (su texto está en el contexto operativo). ESE es el pedido vigente. Los posteriores son contexto: respeta los que piden frenar o cambian este pedido, y no atiendas otros pedidos '$agentPrefix' más nuevos (tienen su propia corrida)."
+} else {
+  Write-Warning "No resolví el comentario que disparó esta corrida: $($trigger.Note). Uso el respaldo de antes (el '$agentPrefix' más reciente del hilo)."
+  $triggerClause = "- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$agentPrefix' (case-insensitive). Léelo + todo el thread con el MCP de Linear para tener contexto."
+  $triggerStep = "2. Lee el thread del issue con mcp__linear__list_comments. Encuentra el ÚLTIMO comentario cuyo body empiece con '$agentPrefix' (case-insensitive) — ese es el pedido vigente."
+}
+
 # Contexto operativo del turno — depende del OperatingMode del agente.
 # Modos: 'comment-only' (Numa/Greta — read-only, solo comentan), 'lead-triage-and-create'
 # (Capi — triage + puede crear issues), 'creates-issues' (Pico), 'writes-code'
@@ -207,7 +227,7 @@ switch ($agent.OperatingMode) {
     $operatingContext = @"
 Contexto operativo de este turno:
 - Estás respondiendo en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$($agent.Name):' (case-insensitive). Léelo + el resto del thread con el MCP de Linear para tener contexto.
+$triggerClause
 - Para fundamentar, lee los repos del producto (solo lectura; sus archivos guía primero: CLAUDE.md / AGENTS.md si existe) y Supabase / GA4 / CrUX según corresponda. Repos:
 $(Format-ProjectRepos -Project $projectObj)
 - Si la propuesta cumple las condiciones de tu system prompt para crear ticket, USA el Linear MCP para crearlo en team $($projectObj.linear.teamKey) con la convención EXACTA de ``memory/CLAUDE.md`` § "Linear destination convention" (label agent-proposal, Backlog, sin asignar, sin priority, sin cycle, body con las 6 secciones).
@@ -220,7 +240,7 @@ $(Format-ProjectRepos -Project $projectObj)
     $operatingContext = @"
 Contexto operativo de este turno (LEAD — triage + puedes crear issues):
 - Estás respondiendo en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$($agent.Name):' (case-insensitive). Léelo + el resto del thread con el MCP de Linear para tener contexto.
+$triggerClause
 - Si necesitas data para decidir, consulta Supabase read-only (solo agregados, sin PII). Cita los números, no inventes. Para el detalle del proyecto, carga lo que necesites de $($projectObj.contextDir)\ (brand-bible, glossary, data-model, icp). NO tienes el repo del producto en tu sandbox: si hace falta mirarlo, delega en el agente que sí lo tiene (Cody/Qualy/Pico).
 - Como Lead PUEDES crear issues en el team $($projectObj.linear.teamKey) cuando el pedido amerite trackear o delegar trabajo concreto (descomponer un pedido grande, formalizar una decisión, abrir un follow-up). Usa el Linear MCP con la convención EXACTA de ``memory/CLAUDE.md`` § "Linear destination convention" (label agent-proposal, Backlog, sin asignar, sin priority, sin cycle, título [Proposal] ..., body con las 6 secciones). Crea SOLO los que aporten — si con comentar y rutear alcanza, no infles el board.
 - En TODOS los casos deja UN comentario nuevo en el issue $IssueId. DEBE empezar EXACTAMENTE con la firma '${signature}: '. Si creaste issues, lístalos con su ID + link y por qué; si no creaste ninguno, responde/rutea normalmente.
@@ -232,9 +252,11 @@ Contexto operativo de este turno (LEAD — triage + puedes crear issues):
     $operatingContext = @"
 Contexto operativo de este turno:
 - Estás respondiendo a un pedido en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo que empieza con '$($agent.Name):' (case-insensitive). Léelo + todo el thread con el MCP de Linear.
+$triggerClause
 - El repo del producto por defecto es ``$($projectObj.productRepoPath)``; si tu system prompt lista varios en "Repos donde puedes escribir", elige el repo destino con esa regla (``Repo destino:`` del brief de Daly > el issue > preguntar). ANTES de editar, verifica con ``git remote -v`` que el remote corresponde al repo destino de $($projectObj.name) — si no coincide, aborta y repórtalo.
 - Sigue el WORKFLOW de tu system prompt al pie de la letra: leer los archivos guía del producto, sync main, branch ``cody/*``, edit, gating (los comandos exactos están en tu override de proyecto, por repo si hay varios), commit, push, ``gh pr create``, y al final volver el checkout a main.
+- Antes de CADA ``git push`` (el del PR nuevo y también los de seguimiento en un PR que ya existe: un arreglo pedido en la revisión, un merge de main, un commit más) haz los dos chequeos del paso 8 de tu workflow. (1) Vuelve a leer los comentarios de $IssueId con ``mcp__linear__list_comments``: si hay un comentario humano (que no empieza con 🤖) más nuevo que el que disparó esta corrida y te pide frenar o cambia el pedido, NO pushees; contesta en el issue con lo que tenías (rama, commits locales sin pushear, qué faltaba). (2) Que todos los commits nuevos salgan como ``$env:GIT_AUTHOR_NAME <$env:GIT_AUTHOR_EMAIL>``.
+- Esa identidad la fija este wrapper por variables de entorno. No la toques nunca: ni ``--author``, ni ``-c user.name`` / ``-c user.email``, ni ``git config user.*``, ni ``GIT_AUTHOR_*`` / ``GIT_COMMITTER_*`` en el comando. Y nunca escribas a mano un mail de GitHub (``<número>+<usuario>@users.noreply.github.com``): el número es el de una cuenta, y uno inventado le da el commit a un desconocido.
 - Las herramientas Bash disponibles incluyen git, el package manager del producto, node, gh y comandos read-only típicos. Úsalas con criterio. No corras nada fuera del workflow.
 - Al terminar (sea con PR abierta o con un fallo en el camino), deja UN comentario nuevo en el issue de Linear. El comentario DEBE empezar con la firma exacta '${signature}: '. Si abriste PR: incluye el link. Si fallaste: explica qué falló, dónde, y qué decisión te bloqueó.
 - NO mergees PRs. NO toques label ni asignación del issue de Linear ($ownerName promueve el PR a In Review / Done después de revisarlo en GitHub).
@@ -245,7 +267,7 @@ $workStatusClause
     $operatingContext = @"
 Contexto operativo de este turno:
 - Estás respondiendo a un pedido en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo que empieza con '$($agent.Name):' (case-insensitive). Léelo + todo el thread con el MCP de Linear.
+$triggerClause
 - Interpreta QUÉ tipo de QA te piden y ejecútalo según tu system prompt:
   · Testear un PR / preview → encuentra el PR con ``gh`` (en ``$($projectObj.productRepoPath)``) y su URL de preview de Vercel, corre la suite del producto contra el preview SI el producto tiene suite (tu override de proyecto dice qué comandos existen) + pasada exploratoria del flujo que cambió con el Playwright MCP.
   · Smoke de prod → flujos clave NO DESTRUCTIVOS contra $($projectObj.productUrl).
@@ -260,10 +282,11 @@ $workStatusClause
     $operatingContext = @"
 Contexto operativo de este turno (DISEÑO + MOCKUP):
 - Estás respondiendo en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$($agent.Name):' (case-insensitive). Léelo + todo el thread con el MCP de Linear para tener contexto.
+$triggerClause
 - Tu output es DOBLE:
-  (a) UN comentario en el issue $IssueId que empieza EXACTAMENTE con '${signature}: ' + veredicto (si pidieron review) o resumen (si pidieron diseño) + links a los archivos que dejaste en design/ + 2-4 puntos clave de razonamiento. La explicación entera va en brief.md, NO en el comentario.
+  (a) UN comentario en el issue $IssueId que empieza EXACTAMENTE con '${signature}: ' + veredicto (si pidieron review) o resumen (si pidieron diseño) + el link al PR que abriste al publicar tu output a Git (paso (c)) + 2-4 puntos clave de razonamiento. La explicación entera va en brief.md, NO en el comentario.
   (b) Carpeta nueva en ``design\$($projectObj.slug)\$IssueId-<slug>\`` (slug ≤4 palabras kebab-case, derivado del título del issue) con: ``brief.md`` (las 7 secciones EXACTAS de tu system prompt) + ``mockup.html`` (auto-contenido, replica las CSS variables del design system del proyecto) + ``mockup-notes.md``. Opcional: ``screenshots/before-after.md`` y ``mockup.svg``.
+  (c) Publica esa carpeta en Git corriendo ``scripts\publish-design-output.ps1`` (ver el paso C de tu system prompt): arma un PR del repo de agentes SIN tocar la copia viva, así el mockup se abre y se revisa desde cualquier máquina. El link del PR va en tu comentario (a). Si el helper falla, repórtalo en el comentario: no inventes un link.
 - ANTES de proponer/diseñar: carga el design system del proyecto — tu override de proyecto dice exactamente dónde viven los tokens y el catálogo de componentes. NUNCA inventes tokens que no existan.
 - Si el pedido amerita ticket ``[Design]`` propio (accionable, ≤2 días de Cody), créalo en Linear team $($projectObj.linear.teamKey) con la convención EXACTA de ``memory\CLAUDE.md`` § "Linear destination convention" (label ``agent-proposal``, Backlog, sin asignar, sin priority, sin cycle, body con las 6 secciones), linkeando la carpeta ``design\$($projectObj.slug)\<...>\``. Si NO creas issue, explica brevemente por qué en el comentario (exploración / necesita conversación / fuera de scope).
 - NUNCA escribas en ``$($projectObj.productRepoPath)`` ni en ningún otro repo del producto. Solo los lees (si el producto es multi-repo, tienes todos montados: diseña sobre la UI real del repo que corresponde y declara ``Repo destino: <key>`` al abrir ``## Spec para Cody``). Tus archivos van EXCLUSIVAMENTE a ``design\`` de este repo (el de agentes — tu cwd actual).
@@ -278,7 +301,7 @@ $workStatusClause
     $operatingContext = @"
 Contexto operativo de este turno (CONTENT — Leda interactiva):
 - Estás respondiendo en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$($agent.Name):' (case-insensitive). Léelo + todo el thread con el MCP de Linear.
+$triggerClause
 - Detecta qué te están pidiendo según los patrones de tu override de proyecto (CANCEL / MEJORAR / BACKLOG u otros que el override defina) y ejecuta EXACTAMENTE ese flujo con el toolset que el override te da. Si el comentario no encaja en ningún patrón, comenta pidiendo clarificación SIN hacer nada (no inventes una acción).
 - NO publiques en este path interactivo salvo que tu override de proyecto lo permita explícitamente — en general el publish es de los crons.
 - NO toques label ni asignación del issue donde te invocaron — deja UN comentario nuevo (más el avance de estado de abajo).
@@ -292,7 +315,7 @@ $workStatusClause
     $operatingContext = @"
 Contexto operativo de este turno:
 - Estás respondiendo en el issue $IssueId de Linear (team $($projectObj.linear.teamKey), proyecto $($projectObj.name)).
-- El comentario que te invocó es el MÁS RECIENTE en el hilo del issue que empieza con '$($agent.Name):' (case-insensitive). Léelo + el resto del thread con el MCP de Linear para tener contexto.
+$triggerClause
 - Si necesitas datos, consulta las fuentes read-only del proyecto que define tu override (Supabase, la DB de la app, GA4, Stripe...) — sin PII, solo agregados. Cita los números, no inventes. Si el dato depende de cómo lo genera el código, lee los repos del producto (solo lectura).
 - Deja UN solo comentario nuevo en el issue. Tu comentario DEBE empezar con la firma exacta '${signature}: ' (con espacio después de los dos puntos). Es obligatorio: el listener excluye comentarios que empiezan con 🤖, así no se loopea, y la firma le dice a $ownerName quién contestó.
 - NO cambies el estado, ni la prioridad, ni la asignación del issue. NO crees issues nuevos. Solo comentas.
@@ -336,7 +359,7 @@ $ownerName acaba de comentar en el issue $IssueId de Linear (team $($projectObj.
 
 Haz esto AHORA, en este orden:
 1. Lee el issue completo con el Linear MCP (mcp__linear__get_issue u operación equivalente del server 'linear' — el ID es '$IssueId', puede ser UUID o identifier estilo $($projectObj.linear.teamKey)-X, el MCP acepta los dos).
-2. Lee el thread del issue con mcp__linear__list_comments. Encuentra el ÚLTIMO comentario cuyo body empiece con '$($agent.Name):' (case-insensitive) — ese es el pedido vigente.
+$triggerStep
 3. Haz el trabajo siguiendo tu system prompt y el contexto operativo de este turno (los pasos detallados están arriba en system).
 4. Deja UN comentario nuevo en el issue $IssueId con mcp__linear__create_comment. El body DEBE empezar EXACTAMENTE con '${signature}: ' (emoji robot + espacio + nombre + espacio + emoji del agente + dos puntos + un espacio). SIN markdown bold (no '**'), SIN paréntesis, SIN agregar palabras antes del emoji. Eso EXACTO es lo que el listener excluye para no loopearse.
 
@@ -346,30 +369,6 @@ Empieza ya. No me describas el plan — ejecútalo. Tu respuesta final puede ser
 # Allowlist por-agente (definida en agents.ps1). Pico/Numa/Greta leen Supabase + Linear (+ GA4/CWV);
 # Cody suma Edit/Write/Bash para trabajar en el repo del producto; Capi solo lee.
 $allowed = $agent.AllowedTools
-
-# Repos del producto al día ANTES de que el agente los lea: la regla "verifica contra el
-# código" no sirve si la copia local está atrás del main o quedó en una rama de Cody — y los
-# agentes comment-only (Numa/Greta/Pico) NO tienen Bash para darse cuenta. Los wrappers dedicados
-# (Greta SEO/AEO, Cody scan, Capi roadmap) ya sincronizan; aquí lo hace el listener. Best-effort y
-# no bloqueante (Sync-ProjectRepos captura sus errores).
-# -NoSwitch: a diferencia de los crons, el listener dispara con CADA comentario a cualquier agente
-# y podría caer sobre una rama recién creada por Cody desde main (limpia, sin commits locales, <1 h)
-# que sync-product-repos devolvería a main, cortándole el checkout. Aquí: solo fetch + ff si YA está
-# en la rama default, nunca cambia de rama. Después le contamos al agente (comment-only, sin Bash)
-# en qué rama / cuántos commits atrás quedó cada repo, para que lo tenga en cuenta al verificar.
-if (-not $DryRun -and @($agent.AdditionalDirs).Count -gt 0) {
-  Sync-ProjectRepos -Project $projectObj -NoSwitch
-  $repoStatus = Format-ProjectReposStatus -Project $projectObj
-  if ($repoStatus) {
-    $systemPrompt = @"
-$systemPrompt
-
-Estado de las copias locales del producto que vas a leer — tenlo en cuenta al "verificar contra el código" y dilo en tu comentario si cambia tu respuesta:
-$repoStatus
-Si un repo figura atrás de origin o en otra rama, el código que leas puede no ser el del main actual.
-"@
-  }
-}
 
 # Dirs adicionales por-agente: el registry usa los placeholders {{PRODUCT_REPO_PATH}}
 # (repo primario) o {{PRODUCT_REPOS}} (todos), resueltos aquí contra el proyecto. `claude --add-dir` expande el
@@ -381,59 +380,118 @@ $addDirArgs = Resolve-AgentAdditionalDirs -Agent $agent -Project $projectObj
 # agentes NO levantan el browser de Playwright en cada corrida.
 $mcpConfig = Resolve-AgentMcpConfig -Agent $agent -Project $projectObj
 
+# Guard de runtime por tiempo (ver project.ps1). La espera de turno (abajo) se calcula con este tope.
+$timeoutMin = Resolve-AgentTimeout -Agent $agent
+
 if ($DryRun) {
   "=== DRY RUN respond-linear (no se llamó a claude) ==="
   "Project : $($projectObj.slug) | Issue: $IssueId | Agent: $($agent.Name)"
   "Model   : $model | Budget: $budget | Effort: $(if ($agent.Effort) { $agent.Effort } else { '-' })"
-  if ($agent.OperatingMode -eq 'writes-code') { "Commit  : $env:GIT_AUTHOR_NAME <$env:GIT_AUTHOR_EMAIL>" }
+  if ($agent.OperatingMode -eq 'writes-code') { "Commit  : $env:GIT_AUTHOR_NAME <$env:GIT_AUTHOR_EMAIL> | committer: $env:GIT_COMMITTER_NAME <$env:GIT_COMMITTER_EMAIL>" }
+  "Turno   : uno a la vez por agente e issue, en orden de pedido (candado en queue\locks\; espera hasta $(Get-AgentTurnBudgetMinutes -TimeoutMinutes $timeoutMin -RunsAhead 1) min por cada corrida adelante, máx 240; en dry-run no se toma)"
+  $triggerPreview = if ($trigger.Body) { $t = ($trigger.Body.Trim() -split "`r?`n")[0]; if ($t.Length -gt 60) { $t.Substring(0, 60) + '...' } else { $t } } else { '' }
+  "Pedido  : $(if ($trigger.Body) { "$($trigger.Source) | id $(if ($trigger.Id) { $trigger.Id } else { '-' }) | creado $(if ($trigger.CreatedAt) { $trigger.CreatedAt.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') } else { '-' }) | $($trigger.Body.Length) caracteres | «$triggerPreview»" } else { "sin resolver ($($trigger.Note)); el prompt usa el respaldo 'el más reciente'" })"
   "MCP     : $mcpConfig"
   "Allowed : $allowed"
   "AddDirs : $(if ($addDirArgs) { $addDirArgs -join ' ' } else { '(ninguno)' })"
   "Team    : $($projectObj.linear.teamKey) | SUPABASE_PROJECT_REF: $env:SUPABASE_PROJECT_REF"
   "Vercel  : $(Format-ProjectVercelPin)"
+  # El prompt viaja como argumento: Windows corta la línea de comando en 32.767 caracteres y, pasado
+  # ese largo, claude no arranca. Se cuentan los argumentos largos; las comillas dobles se escapan.
+  $promptChars = (($systemPrompt -replace '"', '\"').Length) + (($userPrompt -replace '"', '\"').Length) + $allowed.Length + (@($addDirArgs) -join ' ').Length
+  "Prompt  : ~$promptChars caracteres de 32767"
+  if ($promptChars -gt 30000) { Write-Warning "El prompt de $($agent.Name) en $($projectObj.slug) está al límite (o pasado) de la línea de comando de Windows: acorta el override." }
   "--- System prompt resuelto (primeras 30 líneas) ---"
   ($systemPrompt -split "`n" | Select-Object -First 30) -join "`n"
   exit 0
 }
 
-# Guard de runtime por tiempo (ver project.ps1).
-$timeoutMin = Resolve-AgentTimeout -Agent $agent
-$watchdog = Start-AgentWatchdog -TimeoutMinutes $timeoutMin
-$runStart = Get-Date
-
-$json = "" | claude -p $userPrompt `
-  --append-system-prompt $systemPrompt `
-  --model $model `
-  --mcp-config $mcpConfig `
-  --strict-mcp-config `
-  --permission-mode dontAsk `
-  --allowedTools $allowed `
-  --max-budget-usd $budget `
-  --output-format json `
-  @effortArgs @addDirArgs
-$exit = $LASTEXITCODE
-$timedOut = Stop-AgentWatchdog $watchdog
-$durationS = ((Get-Date) - $runStart).TotalSeconds
-
-$parsed = $null
-try { $parsed = $json | ConvertFrom-Json } catch {}
-
-if (-not $parsed) {
-  Write-AgentAudit -Wrapper 'respond-linear' -ProjectSlug $projectObj.slug -Name "$($agent.Name)/$IssueId" -Model $model -CostUsd $null -DurationS $durationS -IsError $true -TimedOut $timedOut
-  $timeoutNote = if ($timedOut) { " TIMEOUT: el watchdog mató la corrida a los $timeoutMin min." } else { "" }
-  Write-Error "claude -p no devolvió JSON parseable para respond-linear $IssueId (exit $exit).$timeoutNote Salida cruda:`n$json"
+# Un pedido a la vez por agente e issue: si ya hay una corrida de este agente en este
+# issue, esta espera a que termine y recién ahí arranca, así lee el hilo completo (un «Cody: frena»
+# ya no corre en paralelo con lo que quería frenar). Detalle en Enter-AgentRunLock (project.ps1).
+# Va antes del sync de repos: la segunda corrida sincroniza cuando la primera ya dejó el checkout.
+# Las que esperan entran en el orden de sus comentarios (createdAt), no en el que se despiertan.
+# El tope de espera crece con la fila (Get-AgentTurnBudgetMinutes). Si igual se vence, no corre:
+# avisa en el issue, lo deja en el audit como corrida fallida y sale con error (n8n lo marca). El
+# name del audit es el de siempre, "<Agente>/<IssueId>", sin sufijos (es lo que parsea
+# recover-failed-runs.ps1), y lleva el comment_id para re-correr ESE pedido. El motivo va en el error.
+$runLock = Enter-AgentRunLock -AgentName $agent.Name -IssueId $IssueId -TimeoutMinutes $timeoutMin -OrderAt $trigger.CreatedAt -CommentId ([string]$trigger.Id)
+if ($runLock.Status -eq 'timeout') {
+  Write-AgentAudit -Wrapper 'respond-linear' -ProjectSlug $projectObj.slug -Name "$($agent.Name)/$IssueId" -Model $model -CostUsd $null -DurationS $runLock.WaitedS -IsError $true -CommentId ([string]$trigger.Id)
+  # Nunca en silencio: aviso en el issue con la firma del agente (el listener lo ignora, no dispara otra corrida).
+  try { Send-LinearComment -IssueId $IssueId -Body (Format-AgentSkippedNotice -Signature $signature -AgentName $agent.Name -Trigger $trigger -WaitedMinutes ($runLock.WaitedS / 60)) }
+  catch { Write-Warning "No pude avisar en Linear que el pedido no corrió: $($_.Exception.Message)" }
+  Write-Error "Sin turno: otra corrida de $($agent.Name) en $IssueId ocupó el turno más de $($runLock.BudgetMin) min (el tope de espera) y este pedido no corrió. Se avisó en el issue, y quedó en el audit con su comment_id: recover-failed-runs.ps1 lo puede volver a correr. Candado: $($runLock.Path)"
   exit 1
 }
 
-Write-AgentAudit -Wrapper 'respond-linear' -ProjectSlug $projectObj.slug -Name "$($agent.Name)/$IssueId" -Model $model -CostUsd $parsed.total_cost_usd -DurationS $durationS -IsError ([bool]$parsed.is_error) -TimedOut $timedOut
+try {
+  # Repos del producto al día ANTES de que el agente los lea: la regla "verifica contra
+  # el código" no sirve si la copia local está atrás del main o quedó en una rama de Cody — y los
+  # agentes comment-only (Numa/Greta/Pico) NO tienen Bash para darse cuenta. Los wrappers dedicados
+  # (Greta SEO/AEO, Cody scan, Capi roadmap) ya sincronizan; aquí lo hace el listener. Best-effort y
+  # no bloqueante (Sync-ProjectRepos captura sus errores).
+  # -NoSwitch: a diferencia de los crons, el listener dispara con CADA comentario a cualquier agente
+  # y podría caer sobre una rama recién creada por Cody desde main (limpia, sin commits locales, <1 h)
+  # que sync-product-repos devolvería a main, cortándole el checkout. Aquí: solo fetch + ff si YA está
+  # en la rama default, nunca cambia de rama. Después le contamos al agente (comment-only, sin Bash)
+  # en qué rama / cuántos commits atrás quedó cada repo, para que lo tenga en cuenta al verificar.
+  # (Va después del dry-run: el dry-run nunca sincronizó.)
+  if (@($agent.AdditionalDirs).Count -gt 0) {
+    Sync-ProjectRepos -Project $projectObj -NoSwitch
+    $repoStatus = Format-ProjectReposStatus -Project $projectObj
+    if ($repoStatus) {
+      $systemPrompt = @"
+$systemPrompt
 
-$parsed.result
-"---"
-$effortLabel = if ($agent.Effort) { " | Effort: $($agent.Effort)" } else { "" }
-"IssueId: $IssueId | Agent: $($agent.Name) | Model: $model$effortLabel"
-"Costo USD: $($parsed.total_cost_usd) | Duración: $([math]::Round($durationS))s"
+Estado de las copias locales del producto que vas a leer — tenlo en cuenta al "verificar contra el código" y dilo en tu comentario si cambia tu respuesta:
+$repoStatus
+Si un repo figura atrás de origin o en otra rama, el código que leas puede no ser el del main actual.
+"@
+    }
+  }
 
-if ($exit -ne 0 -or $parsed.is_error) {
-  Write-Error "respond-linear falló para $IssueId (exit $exit, is_error=$($parsed.is_error))"
-  exit 1
+  $watchdog = Start-AgentWatchdog -TimeoutMinutes $timeoutMin
+  $runStart = Get-Date
+
+  $json = "" | claude -p $userPrompt `
+    --append-system-prompt $systemPrompt `
+    --model $model `
+    --mcp-config $mcpConfig `
+    --strict-mcp-config `
+    --permission-mode dontAsk `
+    --allowedTools $allowed `
+    --max-budget-usd $budget `
+    --output-format json `
+    @effortArgs @addDirArgs
+  $exit = $LASTEXITCODE
+  $timedOut = Stop-AgentWatchdog $watchdog
+  $durationS = ((Get-Date) - $runStart).TotalSeconds
+
+  $parsed = $null
+  try { $parsed = $json | ConvertFrom-Json } catch {}
+
+  if (-not $parsed) {
+    Write-AgentAudit -Wrapper 'respond-linear' -ProjectSlug $projectObj.slug -Name "$($agent.Name)/$IssueId" -Model $model -CostUsd $null -DurationS $durationS -IsError $true -TimedOut $timedOut -CommentId ([string]$trigger.Id)
+    $timeoutNote = if ($timedOut) { " TIMEOUT: el watchdog mató la corrida a los $timeoutMin min." } else { "" }
+    Write-Error "claude -p no devolvió JSON parseable para respond-linear $IssueId (exit $exit).$timeoutNote Salida cruda:`n$json"
+    exit 1
+  }
+
+  Write-AgentAudit -Wrapper 'respond-linear' -ProjectSlug $projectObj.slug -Name "$($agent.Name)/$IssueId" -Model $model -CostUsd $parsed.total_cost_usd -DurationS $durationS -IsError ([bool]$parsed.is_error) -TimedOut $timedOut -CommentId ([string]$trigger.Id)
+
+  $parsed.result
+  "---"
+  $effortLabel = if ($agent.Effort) { " | Effort: $($agent.Effort)" } else { "" }
+  "IssueId: $IssueId | Agent: $($agent.Name) | Model: $model$effortLabel"
+  "Costo USD: $($parsed.total_cost_usd) | Duración: $([math]::Round($durationS))s"
+
+  if ($exit -ne 0 -or $parsed.is_error) {
+    Write-Error "respond-linear falló para $IssueId (exit $exit, is_error=$($parsed.is_error))"
+    exit 1
+  }
+} finally {
+  # Soltar el turno SIEMPRE (también con exit o error): el siguiente pedido a este agente en este
+  # issue está esperando. Si el proceso muere sin pasar por aquí, Windows suelta el archivo igual.
+  Exit-AgentRunLock $runLock
 }

@@ -82,7 +82,9 @@ New-Item -ItemType Directory -Force -Path "queue/pending-review" | Out-Null
 # --- Loadout HARDCODEADO del run de SEO (decoplado del registry de Greta) ---
 # Write: SOLO para la memoria (el HARD STOP del SKILL lo acota a un archivo). Glob/Grep:
 # para la auditoría de frontend del repo del producto. mcp__gsc__*: el server nuevo.
-$allowed = "Read,Glob,Grep,Write,mcp__supabase__*,mcp__linear__*,mcp__ga4__*,mcp__cwv__*,mcp__gsc__*,mcp__mysql__*"
+# WebFetch solo a los dominios vivos que declara el proyecto (project.json → liveDomains): para mirar
+# lo publicado cuando el repo o la base no alcanzan (p. ej. mergear no despliega). Sin declarar, nada.
+$allowed = "Read,Glob,Grep,Write,mcp__supabase__*,mcp__linear__*,mcp__ga4__*,mcp__cwv__*,mcp__gsc__*,mcp__mysql__*" + (Get-ProjectLiveFetchTools -Project $projectObj)
 
 # Skill + memoria: primero projects\<slug>\skills\ (convención de skills por proyecto),
 # fallback al plugin compartido (team-growth).

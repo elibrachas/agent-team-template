@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/mcp.json",
+  "_comment_": "MCP de la skill servers-weekly-review de Numa. Separado del .mcp.json default a propósito: con varios productos es (junto con spend.mcp.json) la única corrida que ve TODAS las bases, y ninguna otra tiene por qué verlas. Lo elige la skill con mcp_variant: servers.",
+  "mcpServers": {
+    "supabase": {
+      "_comment_": "La base de Acme, read-only. Con varios productos, agrega aquí un server por base (p. ej. supabase-beta, con su --project-ref) y su tool execute_sql en extra_allowed_tools de la skill: solo para las consultas que la skill dice.",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@supabase/mcp-server-supabase@latest",
+        "--read-only",
+        "--project-ref=${SUPABASE_PROJECT_REF}"
+      ],
+      "env": {
+        "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"
+      }
+    },
+    "linear": {
+      "_comment_": "MCP remoto oficial de Linear (escribe issues en el team del proyecto, labels agent-proposal/agent-report). Usa la API key como Bearer — sin browser, sirve headless. Verifica la sintaxis de MCP remoto (type http + headers + interpolación de ${VAR}) para tu versión de CLI.",
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${LINEAR_API_KEY}"
+      }
+    },
+    "vercel": {
+      "_comment_": "Vercel READ-ONLY (scripts/mcp-vercel). VERCEL_BILLING=1 habilita vercel_billing: totales de todo el team por día y por servicio, sin proyectos. El pin de proyectos NO acota la facturación, por eso solo la prenden las dos corridas de costos.",
+      "command": "node",
+      "args": [
+        "scripts/mcp-vercel/index.mjs"
+      ],
+      "env": {
+        "VERCEL_API_TOKEN": "${VERCEL_API_TOKEN:-}",
+        "VERCEL_TEAM_ID": "${VERCEL_TEAM_ID:-}",
+        "VERCEL_PROJECTS": "${VERCEL_PROJECTS:-}",
+        "VERCEL_PROJECT_ID": "${VERCEL_PROJECT_ID:-}",
+        "VERCEL_BILLING": "1"
+      }
+    }
+  }
+}

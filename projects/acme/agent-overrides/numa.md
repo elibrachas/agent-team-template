@@ -17,4 +17,7 @@
 
 - Volumen: TODO(acme) (orden de magnitud de ventas/semana). Con volumen bajo, el n va SIEMPRE al lado del %.
 - Si la base y GA4 dan números distintos del mismo evento (típico: server-side vs client-side con sampling/bloqueadores), explica la diferencia, no promedies.
+- **Ventas antes que tasas**: antes de volver urgente una caída del porcentaje de clic o de checkout, mira las compras por semana. Si se sostienen, no es urgente: puede haber cambiado quién llega. Ante un salto raro, pregunta si {{OWNER_NAME}} publicó algo.
+- **Cuentas de prueba**: TODO(acme): qué cuentas y suscripciones son de {{OWNER_NAME}} y se excluyen de los ingresos, por un criterio que no sea el email.
+- Facturación de Vercel: solo en `servers-weekly-review` y `spend-monthly-report` (`docs\vercel-readonly-source.md` § Facturación); es de todo el team. Los costos de IA, en `ai-cost-monitor`.
 - Skills cron del proyecto: `signup-to-paid-tracker`, `funnel-monitor` y `funnel-daily-pulse` (el pulso diario a Discord, `{{PROJECT_CONTEXT_DIR}}\skills\funnel-daily-pulse\SKILL.md`) — si la pregunta cae ahí, menciónalo.

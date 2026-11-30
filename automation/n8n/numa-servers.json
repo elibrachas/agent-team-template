@@ -1,0 +1,79 @@
+{
+  "_uso_": "Reporte SEMANAL de servidores por Numa 📊 (skill projects/acme/skills/servers-weekly-review): facturación de Vercel y tamaño de cada base contra su plan. Usa servers.mcp.json. Con varios productos se corre una sola vez, desde uno. Importa inactivo → Execute Workflow → activa.",
+  "name": "acme · numa-servers (lun 10:00)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Argentina/Buenos_Aires"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 10 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "trigger-numa-servers",
+      "name": "Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "command": "powershell -ExecutionPolicy Bypass -NoProfile -File \"C:\\agents\\agent-team-template\\scripts\\run-skill.ps1\" -Skill servers-weekly-review -Project acme"
+      },
+      "id": "exec-numa-servers",
+      "name": "Run servers-weekly-review",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "log-numa-servers",
+      "name": "Resultado (stdout)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        740,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Cron": {
+      "main": [
+        [
+          {
+            "node": "Run servers-weekly-review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run servers-weekly-review": {
+      "main": [
+        [
+          {
+            "node": "Resultado (stdout)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

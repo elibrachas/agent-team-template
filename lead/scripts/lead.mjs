@@ -36,6 +36,7 @@ import {
   BOT_RE,
   daysBetween,
   loadConfig,
+  loadProjectBundle,
   localDate,
   readJson,
   readJsonl,
@@ -949,7 +950,9 @@ function securitySection(snap, triage, flyingIds) {
   // issue por un hallazgo nuevo o comenta el que ya existe (scripts/run-qualy.ps1 -Job log-review).
   // Lo último que dejó en cada proyecto dice que está corriendo, no que revisó todo.
   // El sync baja los últimos 8 comentarios de cada issue: uno de Qualy más viejo no se ve.
-  const lastQualy = snap.teams.map(({ key: team }) => {
+  const lastQualy = snap.teams.map(({ key: team, slug }) => {
+    // Un proyecto de solo contenido tiene solo a Leda: ahí «nada de Qualy» no es una revisión que falta.
+    if (loadProjectBundle(slug)?.agents?.qualy?.enabled === false) return `${team}: Qualy no corre en este proyecto`
     let best = null
     for (const i of snap.issues) {
       if (i.team !== team) continue
@@ -972,19 +975,26 @@ function securitySection(snap, triage, flyingIds) {
  * principal; cuando no, va el resumen. Es materia prima: lo que se cite «de hoy» se repite
  * contra la base.
  */
+/** Un proyecto donde solo trabaja Leda: sus números son los del blog. */
+const contentOnly = (slug) => {
+  const a = loadProjectBundle(slug)?.agents
+  return Boolean(a) && ["numa", "greta", "qualy"].every((k) => a[k]?.enabled === false) && a.leda?.enabled !== false
+}
+
 function numbersSection(snap, maxAgeDays = 10) {
   const L = []
   L.push(`\n## Números por proyecto — el último reporte de cada serie (${maxAgeDays} días) y el anterior`)
   L.push("Lo que cites como de hoy, repítelo contra la base; si no, di de quién es el número y de qué fecha.")
-  const series = recordSeries(snap).filter((s) => isMetricRecord(s.latest) && s.latest.ageDays <= maxAgeDays)
+  const series = recordSeries(snap).filter((s) => s.latest.ageDays <= maxAgeDays)
   const fewNumbers = (title) => (String(title).replace(/\d{4}-\d{2}-\d{2}/g, "").match(/\d+/g) ?? []).length < 2
   for (const project of cfg.projects) {
     const team = project.teamKey
     const s = snap.stats?.byTeam?.[team]
     L.push(`### ${project.name} (${team})${project.northStar ? ` — ${cut(project.northStar, 120)}` : ""}`)
     if (s) L.push(`- tablero: ${s.open} abiertos · 7 días: ${s.done7d} hechos, ${s.created7d} nuevos, ${s.canceled7d} cancelados`)
+    const content = contentOnly(project.slug)
     const mine = series
-      .filter((x) => x.team === team)
+      .filter((x) => x.team === team && isMetricRecord(x.latest, { content }))
       .sort((a, b) => (SOURCE_ORDER[a.latest.source] ?? 9) - (SOURCE_ORDER[b.latest.source] ?? 9) || b.latest.createdAt.localeCompare(a.latest.createdAt))
     for (const { latest, older } of mine) {
       // La fecha va entera: «hace 2d» no alcanza para escribir «según Numa, al 17-oct».

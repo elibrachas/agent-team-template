@@ -85,6 +85,7 @@ function Resolve-ProjectContext {
   }
   if (-not $env:VERCEL_API_TOKEN -and $coreVercelToken) { $env:VERCEL_API_TOKEN = $coreVercelToken }
   Set-ProjectVercelEnv -Project $project
+  Set-ProjectPreviewBypassEnv -Project $project
   return $project
 }
 
@@ -108,13 +109,51 @@ function Set-ProjectVercelEnv {
   }
 }
 
+# Bypass de Vercel Authentication para los previews: el Playwright de Qualy carga
+# scripts\playwright-vercel-bypass\init-page.cjs, que manda el header SOLO a los hosts de deployment de
+# los proyectos de PLAYWRIGHT_VERCEL_BYPASS_RULES. Las reglas son nombres (proyecto + team + var del
+# secreto) y salen de project.json → vercel { teamSlug, projects[{ name, previewBypassVar }] }; el
+# secreto vive en .env.<slug> (o .env.server). Un VERCEL_PREVIEW_BYPASS_* que este proyecto no declara
+# se borra del entorno de la corrida: uno que quedó en .env.server o es de otro proyecto nunca llega al
+# browser de este. Detalle: docs\vercel-preview-bypass.md.
+function Set-ProjectPreviewBypassEnv {
+  param([Parameter(Mandatory = $true)]$Project)
+  Remove-Item Env:PLAYWRIGHT_VERCEL_BYPASS_RULES -ErrorAction SilentlyContinue
+  $rules = @()
+  $declared = @{}
+  if ($Project.PSObject.Properties['vercel'] -and $Project.vercel -and $Project.vercel.PSObject.Properties['teamSlug'] -and $Project.vercel.teamSlug) {
+    foreach ($p in @($Project.vercel.projects)) {
+      if ($p -and $p.name -and $p.PSObject.Properties['previewBypassVar'] -and $p.previewBypassVar) {
+        $declared[[string]$p.previewBypassVar] = $true
+        $rules += [ordered]@{ project = [string]$p.name; teamSlug = [string]$Project.vercel.teamSlug; secretVar = [string]$p.previewBypassVar }
+      }
+    }
+  }
+  foreach ($item in @(Get-ChildItem Env: | Where-Object { $_.Name -like 'VERCEL_PREVIEW_BYPASS_*' })) {
+    if (-not $declared.ContainsKey($item.Name)) { Remove-Item "Env:$($item.Name)" -ErrorAction SilentlyContinue }
+  }
+  if ($rules.Count -gt 0) { $env:PLAYWRIGHT_VERCEL_BYPASS_RULES = ConvertTo-Json -InputObject @($rules) -Compress }
+}
+
 # Una línea para los -DryRun de los wrappers: qué va a poder leer el MCP de Vercel (sin valores).
 function Format-ProjectVercelPin {
   $token = if ($env:VERCEL_API_TOKEN) { 'token cargado' } else { 'SIN TOKEN (el MCP responde "no configurada")' }
   $pin = if ($env:VERCEL_PROJECTS) { $env:VERCEL_PROJECTS }
          elseif ($env:VERCEL_PROJECT_ID) { "default=$($env:VERCEL_PROJECT_ID) (legado)" }
          else { '(sin proyectos declarados)' }
-  return "$pin | team: $(if ($env:VERCEL_TEAM_ID) { $env:VERCEL_TEAM_ID } else { '(se deduce del token)' }) | $token"
+  return "$pin | team: $(if ($env:VERCEL_TEAM_ID) { $env:VERCEL_TEAM_ID } else { '(se deduce del token)' }) | $token | previews: $(Format-ProjectPreviewBypass)"
+}
+
+# Qué previews puede abrir el Playwright de esta corrida (solo nombres y si el secreto está cargado).
+function Format-ProjectPreviewBypass {
+  if (-not $env:PLAYWRIGHT_VERCEL_BYPASS_RULES) { return 'sin bypass declarado' }
+  # Asignado y no por pipeline: en PS 5.1 ConvertFrom-Json emite el array entero como UN item.
+  $rules = ConvertFrom-Json $env:PLAYWRIGHT_VERCEL_BYPASS_RULES
+  $parts = foreach ($r in @($rules)) {
+    $loaded = [bool](Get-Item "Env:$($r.secretVar)" -ErrorAction SilentlyContinue).Value
+    "$($r.project)=$(if ($loaded) { 'secreto cargado' } else { "FALTA $($r.secretVar)" })"
+  }
+  return (@($parts) -join ', ')
 }
 
 # Mapea el teamId del webhook de Linear al slug del proyecto, leyendo todos los
@@ -512,7 +551,8 @@ function Stop-AgentWatchdog {
 function Write-AgentAudit {
   param(
     [string]$Wrapper, [string]$ProjectSlug, [string]$Name,
-    [string]$Model, $CostUsd, [double]$DurationS, [bool]$IsError, [bool]$TimedOut = $false
+    [string]$Model, $CostUsd, [double]$DurationS, [bool]$IsError, [bool]$TimedOut = $false,
+    [string]$CommentId = ''   # respond-linear: el comentario que atendió (recover-failed-runs lo re-corre por id)
   )
   try {
     New-Item -ItemType Directory -Force -Path "audit" | Out-Null
@@ -521,6 +561,7 @@ function Write-AgentAudit {
       name = $Name; model = $Model; cost_usd = $CostUsd
       duration_s = [math]::Round($DurationS, 1); is_error = $IsError; timed_out = $TimedOut
     }
+    if ($CommentId) { $entry.comment_id = $CommentId }
     Add-Content -Path ("audit\{0}.jsonl" -f (Get-Date -Format 'yyyy-MM-dd')) -Value ($entry | ConvertTo-Json -Compress) -Encoding UTF8
   } catch { Write-Warning "No pude escribir el audit log: $($_.Exception.Message)" }
 }
@@ -533,6 +574,281 @@ function Get-ProjectOwnerName {
   param([Parameter(Mandatory = $true)]$Project)
   if ($Project.PSObject.Properties['ownerName'] -and $Project.ownerName) { return [string]$Project.ownerName }
   return 'el owner'
+}
+
+# Tools de WebFetch acotadas a los dominios vivos del proyecto (project.json → liveDomains), como
+# sufijo para la allowlist de los wrappers de Greta: ",WebFetch(domain:www.acme.example)". Vacío si
+# no declara ninguno. Un valor que no sea un host pelado se ignora con aviso: un comodín o una coma
+# en ese campo abriría la allowlist a otra cosa.
+function Get-ProjectLiveFetchTools {
+  param([Parameter(Mandatory = $true)]$Project)
+  if (-not ($Project.PSObject.Properties['liveDomains'] -and $Project.liveDomains)) { return '' }
+  $tools = ''
+  foreach ($d in @($Project.liveDomains)) {
+    $h = ([string]$d).Trim().ToLower()
+    if (-not $h) { continue }
+    if ($h -notmatch '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$') {
+      Write-Warning "liveDomains: '$d' no es un host (ej. www.acme.example); lo ignoro."
+      continue
+    }
+    $tools += ",WebFetch(domain:$h)"
+  }
+  return $tools
+}
+
+# --- Identidad de los commits de los agentes ----------------------------------
+# Vercel (y otros hostings) autorizan el deploy de un preview según el AUTOR del commit, que GitHub
+# resuelve a una cuenta por el EMAIL: si ese email es de una cuenta sin permiso en el team, el
+# preview se bloquea. Y un `<número>+<usuario>@users.noreply.github.com` es la cuenta de ESE número,
+# diga lo que diga el usuario: un agente que escribe a mano un mail así, con un número inventado, le
+# da sus commits a un desconocido. Por eso la identidad la fija el wrapper y no el modelo, en este
+# único lugar. GIT_AUTHOR_* y GIT_COMMITTER_* ganan sobre cualquier `git config` (global, del repo o
+# `-c user.*` en el comando); solo les ganan `--author` (al autor) y reescribir estas mismas
+# variables en el comando, y las dos cosas las prohíbe el prompt. El nombre lleva la firma del
+# agente; el hosting solo mira el email. Si un proyecto vive bajo OTRA cuenta de GitHub, el email
+# pasa a project.json.
+function Set-AgentGitIdentity {
+  param([Parameter(Mandatory = $true)][string]$Name)
+  $email = 'owner@example.com'   # TODO(acme): el email de tu cuenta de GitHub CON permiso de deploy
+  $env:GIT_AUTHOR_NAME     = $Name
+  $env:GIT_AUTHOR_EMAIL    = $email
+  $env:GIT_COMMITTER_NAME  = $Name
+  $env:GIT_COMMITTER_EMAIL = $email
+}
+
+# --- El comentario que disparó la corrida ---------------------------
+# El listener de n8n solo pasa issue + agente, no el comentario. Si el prompt dijera «atiende el
+# comentario '<Agente>:' MÁS RECIENTE del hilo», con el turno de abajo eso se rompería: si llegan dos
+# pedidos mientras corre uno, los dos que esperan leerían el último (uno se duplica, otro se pierde).
+# Por eso cada corrida resuelve SU comentario al arrancar, ANTES de esperar turno: el más reciente
+# que empieza con '<Agente>:' (misma regex que el listener) y no con 🤖. Queda una ventana de
+# segundos, lo que tarda n8n en lanzar el proceso: dos pedidos al mismo agente en el mismo issue con
+# segundos de diferencia pueden resolverse los dos al último.
+
+# API GraphQL de Linear (lo mismo que hacen run-health-check y sync-agents-repo). Tira si no hay key
+# o Linear contesta con error; el llamador decide el respaldo. La key nunca se imprime.
+function Invoke-LinearGraphQL {
+  param([Parameter(Mandatory = $true)][string]$Query, $Variables = @{})
+  if (-not $env:LINEAR_API_KEY) { throw 'falta LINEAR_API_KEY en el entorno' }
+  $headers = @{ Authorization = $env:LINEAR_API_KEY; 'Content-Type' = 'application/json; charset=utf-8' }
+  $payload = @{ query = $Query; variables = $Variables } | ConvertTo-Json -Depth 8 -Compress
+  $res = Invoke-RestMethod -Uri 'https://api.linear.app/graphql' -Method Post -Headers $headers -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -TimeoutSec 30
+  if ($res.errors) { throw ('Linear devolvió un error: ' + (($res.errors | ForEach-Object { $_.message }) -join '; ')) }
+  return $res
+}
+
+# Los comentarios del issue. Linear los devuelve del más nuevo al más viejo (medido), así
+# que first:250 (el máximo por página) trae los últimos 250: el pedido vigente siempre entra.
+function Get-LinearIssueComments {
+  param([Parameter(Mandatory = $true)][string]$IssueId)
+  $res = Invoke-LinearGraphQL -Query 'query($id:String!){ issue(id:$id){ comments(first:250){ nodes{ id createdAt body } } } }' -Variables @{ id = $IssueId }
+  if (-not $res.data.issue) { throw "Linear no devolvió el issue $IssueId" }
+  return @($res.data.issue.comments.nodes)
+}
+
+# Deja un comentario en el issue (acepta el identificador, ej. ACM-123: commentCreate pide el id
+# interno, así que primero se resuelve).
+function Send-LinearComment {
+  param([Parameter(Mandatory = $true)][string]$IssueId, [Parameter(Mandatory = $true)][string]$Body)
+  $issue = Invoke-LinearGraphQL -Query 'query($id:String!){ issue(id:$id){ id } }' -Variables @{ id = $IssueId }
+  if (-not $issue.data.issue) { throw "Linear no devolvió el issue $IssueId" }
+  $res = Invoke-LinearGraphQL -Query 'mutation($input:CommentCreateInput!){ commentCreate(input:$input){ success } }' -Variables @{ input = @{ issueId = $issue.data.issue.id; body = $Body } }
+  if (-not $res.data.commentCreate.success) { throw 'Linear no creó el comentario' }
+}
+
+# Aviso para el issue cuando un pedido se queda sin turno: que nunca se pierda en silencio.
+# Empieza con la firma del agente («🤖 <Nombre> <Emoji>: »), que el listener ignora (antiloop).
+function Format-AgentSkippedNotice {
+  param([Parameter(Mandatory = $true)][string]$Signature, [Parameter(Mandatory = $true)][string]$AgentName, $Trigger, [double]$WaitedMinutes)
+  $what = "el último pedido '${AgentName}:' de este issue"
+  if ($Trigger -and $Trigger.Body) {
+    $words = @(([string]$Trigger.Body).Trim() -split '\s+')
+    $start = ($words | Select-Object -First 12) -join ' '
+    if ($words.Count -gt 12) { $start += '…' }
+    $what = if ($Trigger.Id) { "el pedido del comentario ``$($Trigger.Id)`` («$start»)" } else { "el pedido «$start»" }
+  }
+  return "${Signature}: $what no corrió: otra corrida de $AgentName tuvo ocupado el turno de este issue durante $([math]::Round($WaitedMinutes)) min y se venció la espera. Hay que volver a comentarlo (empezando con '${AgentName}:') cuando termine la que está corriendo."
+}
+
+# Fecha de Linear (ISO 8601, o DateTime si el deserializador ya la convirtió) a DateTime UTC.
+function ConvertTo-UtcDateTime {
+  param($Value)
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+  return [DateTimeOffset]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+# Devuelve { Source; Id; CreatedAt (DateTime UTC o $null); Body; Note }. Source:
+#  'linear'   → el comentario más reciente '<Agente>:' del hilo, leído recién;
+#  'listener' → el listener pasó -CommentBody y gana ese texto (Id/CreatedAt si se encontró en el hilo);
+#  'id'       → se pidió un comentario puntual (-CommentId: la re-corrida de recover-failed-runs);
+#  'fallback' → no se pudo resolver (Note dice por qué): el prompt vuelve a «el más reciente».
+function Resolve-AgentTriggerComment {
+  param(
+    [Parameter(Mandatory = $true)][string]$IssueId,
+    [Parameter(Mandatory = $true)][string]$AgentName,
+    [string]$CommentBody = '',
+    [string]$CommentId = ''
+  )
+  $r = [pscustomobject]@{ Source = 'fallback'; Id = $null; CreatedAt = $null; Body = $null; Note = $null }
+  $nodes = @()
+  try { $nodes = @(Get-LinearIssueComments -IssueId $IssueId) }
+  catch { $r.Note = "no pude leer los comentarios de $IssueId en Linear ($($_.Exception.Message))" }
+  $robot = [char]::ConvertFromUtf32(0x1F916)
+  $pattern = '^' + [regex]::Escape($AgentName) + ':'
+  $cands = @()
+  try {
+    $cands = @($nodes | Where-Object { $_ -and $_.body -and -not ([string]$_.body).StartsWith($robot) -and ([string]$_.body -match $pattern) } |
+               Sort-Object { ConvertTo-UtcDateTime $_.createdAt })
+  } catch { $r.Note = "no pude ordenar los comentarios de $IssueId ($($_.Exception.Message))"; $cands = @() }
+  if (-not [string]::IsNullOrWhiteSpace($CommentBody)) {
+    $r.Source = 'listener'; $r.Body = $CommentBody; $r.Note = $null
+    $same = @($cands | Where-Object { ([string]$_.body).Trim() -eq $CommentBody.Trim() })
+    if ($same.Count -gt 0) { $r.Id = $same[-1].id; $r.CreatedAt = ConvertTo-UtcDateTime $same[-1].createdAt }
+    return $r
+  }
+  if ($CommentId) {
+    $byId = @($cands | Where-Object { $_.id -eq $CommentId })
+    if ($byId.Count -gt 0) { $r.Source = 'id'; $r.Id = $byId[0].id; $r.CreatedAt = ConvertTo-UtcDateTime $byId[0].createdAt; $r.Body = [string]$byId[0].body }
+    elseif (-not $r.Note) { $r.Note = "no encontré en $IssueId el comentario $CommentId" }
+    return $r
+  }
+  if ($cands.Count -gt 0) {
+    $c = $cands[-1]
+    $r.Source = 'linear'; $r.Id = $c.id; $r.CreatedAt = ConvertTo-UtcDateTime $c.createdAt; $r.Body = [string]$c.body
+  } elseif (-not $r.Note) {
+    $r.Note = "no encontré en $IssueId un comentario que empiece con '${AgentName}:'"
+  }
+  return $r
+}
+
+# --- Un pedido a la vez por agente e issue --------------------------
+# El listener de n8n corre cada comentario `<Agente>: ...` en su propio proceso, así que dos
+# comentarios seguidos correrían EN PARALELO: un «Cody: frena» arranca mientras sigue la corrida que
+# tenía que frenar, contesta «frenado, no toqué la rama» y la otra pushea igual. Con este candado la segunda corrida espera a que termine la primera y recién ahí
+# arranca, así lee el hilo completo (incluido lo que dejó la primera).
+# El candado es un archivo de queue\locks\ ABIERTO EN EXCLUSIVA, no su mera existencia: mientras un
+# proceso lo tiene abierto nadie más lo puede abrir para escribir, y si el proceso muere Windows
+# cierra el handle solo, así que nunca queda tomado por una corrida muerta y no hace falta un
+# vencimiento. El handle no se hereda a claude ni a los MCP (un FileStream de .NET no es heredable):
+# un MCP huérfano tampoco lo retiene. Mientras está tomado se puede leer (pid, desde cuándo y qué
+# comentario atiende).
+# Orden de entrada: cada corrida que espera se anota en una fila con un "ticket"
+# (queue\locks\<agente>-<issue>.<orden>-<pid>.ticket), donde <orden> es el createdAt (UTC) de SU
+# comentario (-OrderAt; sin él, la hora de arranque). Solo intenta tomar el turno si no hay un ticket
+# anterior al suyo, así las que esperan entran en el orden en que se escribieron los pedidos y no en
+# el que les toca despertarse. El ticket se abre con DeleteOnClose: si el proceso muere, Windows lo
+# cierra y lo borra, y la fila nunca queda trabada.
+# Cuánto espera: cada corrida de adelante (la que tiene el turno y las que esperan antes en la fila)
+# puede durar hasta su timeout, cuando la mata el watchdog, más el arranque y el sync. Por eso el tope
+# es (corridas adelante) × (TimeoutMinutes + MarginMinutes), con un máximo de MaxWaitMinutes (4 h).
+# Se recalcula con la fila más larga que se vio, nunca baja. Para Cody (60 min): 65 min con una sola
+# corrida adelante, 130 con dos, 195 con tres; desde cuatro, 4 h.
+function Get-AgentTurnBudgetMinutes {
+  param([int]$TimeoutMinutes, [int]$RunsAhead, [int]$MarginMinutes = 5, [int]$MaxWaitMinutes = 240)
+  return [Math]::Min($MaxWaitMinutes, [Math]::Max(1, $RunsAhead) * ($TimeoutMinutes + $MarginMinutes))
+}
+
+# Devuelve un objeto con Status: 'acquired' (soltarlo con Exit-AgentRunLock), 'timeout' (se venció
+# el tope esperando) o 'unavailable' (no se pudo armar el candado: se corre sin él, como antes, y
+# avisa), más WaitedS y BudgetMin (el tope que quedó).
+function Enter-AgentRunLock {
+  param(
+    [Parameter(Mandatory = $true)][string]$AgentName,
+    [Parameter(Mandatory = $true)][string]$IssueId,
+    [Parameter(Mandatory = $true)][int]$TimeoutMinutes,
+    $OrderAt = $null,           # createdAt del comentario que disparó la corrida (DateTime); ordena la fila
+    [string]$CommentId = '',    # solo para el diagnóstico que se escribe en el candado
+    [int]$PollSeconds = 5,
+    [int]$MarginMinutes = 5,    # arranque + sync de cada corrida de adelante, además de su timeout
+    [int]$MaxWaitMinutes = 240, # techo de la espera, por larga que sea la fila
+    [string]$LockDir = 'queue\locks'
+  )
+  $key = ('{0}-{1}' -f $AgentName, $IssueId).ToLower() -replace '[^a-z0-9-]', '_'
+  $lock = [pscustomobject]@{ Status = 'unavailable'; Path = $null; Stream = $null; WaitedS = 0; BudgetMin = 0 }
+  $start = Get-Date
+  $maxAhead = 0
+  $lock.BudgetMin = Get-AgentTurnBudgetMinutes -TimeoutMinutes $TimeoutMinutes -RunsAhead 1 -MarginMinutes $MarginMinutes -MaxWaitMinutes $MaxWaitMinutes
+  try {
+    New-Item -ItemType Directory -Force -Path $LockDir | Out-Null
+    # Ruta absoluta: [System.IO.File] resuelve las relativas contra el directorio del proceso, no
+    # contra el Set-Location de PowerShell.
+    $dirAbs = (Resolve-Path $LockDir).Path
+    $lock.Path = Join-Path $dirAbs "$key.lock"
+  } catch {
+    Write-Warning "No pude preparar el candado de turno en ${LockDir}: $($_.Exception.Message). Corro sin candado."
+    return $lock
+  }
+  $order = if ($OrderAt) { ([DateTime]$OrderAt).ToUniversalTime() } else { (Get-Date).ToUniversalTime() }
+  $ticketName = '{0}.{1}-{2:D10}.ticket' -f $key, $order.ToString('yyyyMMddTHHmmssfff'), $PID
+  $ticket = $null
+  try {
+    $ticket = [System.IO.FileStream]::new((Join-Path $dirAbs $ticketName), [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::DeleteOnClose)
+  } catch {
+    Write-Warning "No pude anotarme en la fila de $AgentName en ${IssueId}: $($_.Exception.Message). Espero turno sin orden de llegada."
+  }
+  $announced = $false
+  try {
+    while ($true) {
+      $ahead = 0
+      if ($ticket) {
+        try {
+          $ahead = @([System.IO.Directory]::GetFiles($dirAbs) | ForEach-Object { [System.IO.Path]::GetFileName($_) } | Where-Object {
+              $_.StartsWith("$key.", [StringComparison]::Ordinal) -and $_.EndsWith('.ticket', [StringComparison]::Ordinal) -and
+              [string]::CompareOrdinal($_, $ticketName) -lt 0 }).Count
+        } catch { $ahead = 0 }
+      }
+      # Adelante hay la que tiene el turno + los tickets anteriores al mío; el tope sigue a la fila más larga vista.
+      if ($ahead -gt $maxAhead) { $maxAhead = $ahead }
+      $lock.BudgetMin = Get-AgentTurnBudgetMinutes -TimeoutMinutes $TimeoutMinutes -RunsAhead ($maxAhead + 1) -MarginMinutes $MarginMinutes -MaxWaitMinutes $MaxWaitMinutes
+      if ($ahead -eq 0) {
+        try {
+          $fs = [System.IO.File]::Open($lock.Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read)
+          $orderText = if ($OrderAt) { $order.ToString('yyyy-MM-ddTHH:mm:ss.fffZ') } else { '(sin comentario resuelto)' }
+          $info = [System.Text.Encoding]::UTF8.GetBytes(("pid={0} desde={1} agente={2} issue={3} comentario={4} creado={5}`r`n" -f $PID, (Get-Date).ToString('s'), $AgentName, $IssueId, $CommentId, $orderText))
+          $fs.SetLength(0); $fs.Write($info, 0, $info.Length); $fs.Flush()
+          $lock.Stream = $fs
+          $lock.Status = 'acquired'
+          $lock.WaitedS = ((Get-Date) - $start).TotalSeconds
+          if ($announced) { Write-Host "Turno de $AgentName en ${IssueId}: arranco después de esperar $([math]::Round($lock.WaitedS)) s." }
+          return $lock
+        } catch {
+          $ex = $_.Exception
+          while ($ex.InnerException -and -not ($ex -is [System.IO.IOException])) { $ex = $ex.InnerException }
+          # 32 = ERROR_SHARING_VIOLATION, 33 = ERROR_LOCK_VIOLATION: otra corrida lo tiene abierto.
+          # Cualquier otra cosa (permisos, ruta) es un error real: corremos sin candado y lo decimos.
+          $win32 = $ex.HResult -band 0xFFFF
+          if (-not ($ex -is [System.IO.IOException]) -or ($win32 -ne 32 -and $win32 -ne 33)) {
+            Write-Warning "No pude tomar el candado de turno ($($lock.Path)): $($ex.Message). Corro sin candado."
+            return $lock
+          }
+        }
+      }
+      if ((Get-Date) -ge $start.AddMinutes($lock.BudgetMin)) {
+        $lock.Status = 'timeout'
+        $lock.WaitedS = ((Get-Date) - $start).TotalSeconds
+        return $lock
+      }
+      if (-not $announced) {
+        Write-Host "Hay otra corrida de $AgentName en ${IssueId} (o un pedido anterior esperando): espero mi turno (tope $($lock.BudgetMin) min)."
+        $announced = $true
+      }
+      Start-Sleep -Seconds $PollSeconds
+    }
+  } finally {
+    # Salir de la fila: al cerrar el ticket, Windows lo borra (DeleteOnClose).
+    if ($ticket) { try { $ticket.Dispose() } catch {} }
+  }
+}
+
+# Suelta el candado de Enter-AgentRunLock. Idempotente; llamarlo desde un finally.
+function Exit-AgentRunLock {
+  param($Lock)
+  if (-not $Lock -or -not $Lock.Stream) { return }
+  try { $Lock.Stream.Dispose() } catch {}
+  $Lock.Stream = $null
+  $Lock.Status = 'released'
+  # Borrar el archivo es solo limpieza: si otra corrida ya lo abrió, Windows no deja borrarlo y está bien.
+  try { Remove-Item -LiteralPath $Lock.Path -Force -ErrorAction Stop } catch {}
 }
 
 # System prompt EFECTIVO del agente para un proyecto:

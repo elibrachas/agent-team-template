@@ -19,9 +19,9 @@
       "env": { "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}" }
     },
     "playwright": {
-      "_comment_": "Mismo setup que el de qa.mcp.json (Qualy). Browser real headless para ver la UI en vivo: navegar, screenshots, comparar el mockup propuesto contra el estado actual. Requiere browsers instalados una vez: 'pnpm exec playwright install chromium' en el repo del producto.",
+      "_comment_": "Mismo setup que el de qa.mcp.json (Qualy). Browser real headless para ver la UI en vivo: navegar, screenshots, comparar el mockup propuesto contra el estado actual. Misma versión FIJADA que qa.mcp.json: se suben juntas. Browser instalado una vez con 'npx -y @playwright/mcp@0.0.83 install-browser chromium'.",
       "command": "npx",
-      "args": ["-y", "@playwright/mcp@latest", "--headless", "--isolated", "--browser", "chromium"]
+      "args": ["-y", "@playwright/mcp@0.0.83", "--headless", "--isolated", "--browser", "chromium"]
     }
   }
 }

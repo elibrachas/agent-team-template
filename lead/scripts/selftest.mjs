@@ -23,7 +23,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { alfredTeamOf, buildStats, classOf, isMetricRecord, isSecurity, kindOf, laneOf, securityLevel, seriesOf, sourceOf } from "./model.mjs"
 import { taskSignals } from "./tasks.mjs"
-import { issueRefs } from "./github.mjs"
+import { issueRefs, reposInScope } from "./github.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const STATE = mkdtempSync(join(tmpdir(), "lead-selftest-"))
@@ -116,6 +116,28 @@ check(
     !isMetricRecord({ kind: "report", source: "qualy", title: "[Report] Log review semanal — 2026-10-15" }) &&
     !isMetricRecord({ kind: "plan", source: "capi", title: "[Plan] Roadmap priorizado" }),
 )
+check(
+  "el reporte de seguridad de Qualy va a Seguridad, y el de loops a Números",
+  !isMetricRecord({ kind: "report", source: "qualy", title: "[Report] seguridad 2026-01-28 — 🟢 sin cambios" }) &&
+    isMetricRecord({ kind: "report", source: "qualy", title: "[Report] loops 2026-01-24 — 3 ✅ · 1 🟡" }),
+)
+check(
+  "en un proyecto que solo tiene a Leda, sus registros son los números; en los demás, no",
+  isMetricRecord({ kind: "report", source: "leda", title: "[Report] Tick content-blog-publish-tick (beta-blog) — 2026-01-21" }, { content: true }) &&
+    isMetricRecord({ kind: "topics", source: "leda", title: "[Topics] Cargadas — 2026-01-27 · 3 ideas" }, { content: true }) &&
+    !isMetricRecord({ kind: "report", source: "leda", title: "[Report] Tick blog publish — 2026-01-21" }),
+)
+{
+  // El tablero muestra cada parte como «su parte de tu atención»: tienen que sumar 100%.
+  const cfg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "lead.config.json"), "utf8"))
+  const total = cfg.projects.reduce((a, p) => a + (p.attentionShare ?? 0), 0)
+  check("las partes de atención de los proyectos suman 100%", Math.abs(total - 1) < 0.001, total.toFixed(3))
+}
+{
+  // Un repo que declaran dos proyectos va una sola vez, con el primero de la config.
+  const repos = reposInScope({ projects: [{ slug: "acme", teamKey: "ACM" }, { slug: "acme", teamKey: "BET" }] })
+  check("un repo que declaran dos proyectos se lista una vez, con el primero", repos.length > 0 && repos.every((r) => r.team === "ACM"), JSON.stringify(repos))
+}
 check("los ticks con título distinto son una sola serie", seriesOf("[Report] Tick blog-publish-tick — 0 posts") === seriesOf("[Report] content-blog-publish-tick — tick limpio 2026-10-04"))
 check(
   "el [Retro] para Alfred va al team de alfred.teamKey, y sin ese dato al del primer proyecto",
